@@ -1,0 +1,156 @@
+package com.algoforge.entity;
+
+import com.algoforge.common.persistence.UuidV7Generator;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.UUID;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.proxy.HibernateProxy;
+import org.hibernate.type.SqlTypes;
+
+@Entity
+@Table(name = "strategies")
+public class StrategyEntity {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "id", nullable = false, updatable = false)
+    private Long id;
+
+    @JdbcTypeCode(SqlTypes.BINARY)
+    @Column(name = "external_uuid", nullable = false, unique = true, updatable = false, columnDefinition = "BINARY(16)")
+    private UUID externalUuid;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "owner_user_id", nullable = false)
+    private UserEntity ownerUser;
+
+    @Column(name = "slug", nullable = false, length = 80)
+    private String slug;
+
+    @Column(name = "name", nullable = false, length = 120)
+    private String name;
+
+    @Column(name = "description", columnDefinition = "TEXT")
+    private String description;
+
+    @Column(name = "archived_at_utc")
+    private Instant archivedAtUtc;
+
+    @Column(name = "created_at_utc", nullable = false, updatable = false)
+    private Instant createdAtUtc;
+
+    @Column(name = "updated_at_utc", nullable = false)
+    private Instant updatedAtUtc;
+
+    @PrePersist
+    protected void onCreate() {
+        Instant now = Instant.now();
+        if (this.externalUuid == null) {
+            this.externalUuid = UuidV7Generator.generate();
+        }
+        if (this.createdAtUtc == null) {
+            this.createdAtUtc = now;
+        }
+        this.updatedAtUtc = now;
+    }
+
+    @PreUpdate
+    protected void onUpdate() {
+        this.updatedAtUtc = Instant.now();
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public UUID getExternalUuid() {
+        return externalUuid;
+    }
+
+    public void setExternalUuid(UUID externalUuid) {
+        this.externalUuid = externalUuid;
+    }
+
+    public UserEntity getOwnerUser() {
+        return ownerUser;
+    }
+
+    public void setOwnerUser(UserEntity ownerUser) {
+        this.ownerUser = ownerUser;
+    }
+
+    public String getSlug() {
+        return slug;
+    }
+
+    public void setSlug(String slug) {
+        this.slug = slug;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public void setName(String name) {
+        this.name = name;
+    }
+
+    public String getDescription() {
+        return description;
+    }
+
+    public void setDescription(String description) {
+        this.description = description;
+    }
+
+    public Instant getArchivedAtUtc() {
+        return archivedAtUtc;
+    }
+
+    public void setArchivedAtUtc(Instant archivedAtUtc) {
+        this.archivedAtUtc = archivedAtUtc;
+    }
+
+    public Instant getCreatedAtUtc() {
+        return createdAtUtc;
+    }
+
+    public Instant getUpdatedAtUtc() {
+        return updatedAtUtc;
+    }
+
+    @Override
+    public final boolean equals(Object o) {
+        if (this == o) return true;
+        if (o == null) return false;
+        Class<?> oClass = o instanceof HibernateProxy p ? p.getHibernateLazyInitializer().getPersistentClass() : o.getClass();
+        Class<?> thisClass = this instanceof HibernateProxy p ? p.getHibernateLazyInitializer().getPersistentClass() : this.getClass();
+        if (thisClass != oClass) return false;
+        StrategyEntity that = (StrategyEntity) o;
+        return id != null && Objects.equals(id, that.id);
+    }
+
+    @Override
+    public final int hashCode() {
+        return this instanceof HibernateProxy p
+            ? p.getHibernateLazyInitializer().getPersistentClass().hashCode()
+            : getClass().hashCode();
+    }
+
+    @Override
+    public String toString() {
+        return "StrategyEntity{id=" + id + ", slug='" + slug + "', name='" + name + "'}";
+    }
+}

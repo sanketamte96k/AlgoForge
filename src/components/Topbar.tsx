@@ -1,0 +1,307 @@
+import {
+  Activity,
+  AlertTriangle,
+  Bell,
+  ChevronDown,
+  LogOut,
+  Menu,
+  Shield,
+  User,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useDemoAuth } from '../context/demoAuth'
+import type { TradingMode } from '../types/trading'
+import { StatusIndicator } from './StatusIndicator'
+
+interface TopbarProps {
+  tradingMode: TradingMode
+  onChangeMode: (mode: TradingMode) => void
+  onOpenMobileMenu: () => void
+}
+
+export function Topbar({
+  tradingMode,
+  onChangeMode,
+  onOpenMobileMenu,
+}: TopbarProps) {
+  const [openMenu, setOpenMenu] = useState<'none' | 'notif' | 'profile'>('none')
+  const [openAtPath, setOpenAtPath] = useState('')
+  const controlsRef = useRef<HTMLDivElement>(null)
+  const location = useLocation()
+  const navigate = useNavigate()
+  const { logoutDemo } = useDemoAuth()
+
+  const notifOpen = openMenu === 'notif' && openAtPath === location.pathname
+  const profileOpen = openMenu === 'profile' && openAtPath === location.pathname
+
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        controlsRef.current &&
+        !controlsRef.current.contains(event.target as Node)
+      ) {
+        setOpenMenu('none')
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenu('none')
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [])
+
+  const isLiveMode = tradingMode === 'live'
+
+  return (
+    <header
+      className={`z-40 shrink-0 border-b transition-colors ${isLiveMode
+          ? 'border-[#ef4444]/40 bg-[#141114]'
+          : 'border-[#252c38] bg-[#11151b]'
+        }`}
+    >
+      <div className="flex h-[52px] items-center justify-between gap-3 px-3 sm:px-4">
+        {/* Left: Mobile menu toggle + Brand */}
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            aria-label="Open navigation menu"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#252c38] bg-[#161b23] text-slate-300 hover:border-[#323c4c] hover:text-white lg:hidden"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+
+          <Link to="/" className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#9fe870]/35 bg-[#9fe870]/12 text-[#9fe870]">
+              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold tracking-tight text-slate-100 sm:text-[15px]">
+                Algo<span className="text-[#9fe870]">Forge</span>
+              </span>
+              <span className="hidden rounded border border-[#252c38] bg-[#181d26] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 sm:inline-flex">
+                Demo UI
+              </span>
+            </div>
+          </Link>
+        </div>
+
+        {/* Center/Right: Status indicators & controls */}
+        <div ref={controlsRef} className="flex items-center gap-2 sm:gap-2.5">
+          {/* Mock Infrastructure Telemetry */}
+          <div className="hidden xl:flex items-center gap-2">
+            <StatusIndicator
+              label="Exchange"
+              value="Disconnected"
+              tone="neutral"
+            />
+            <StatusIndicator
+              label="Market Data"
+              value="Offline"
+              tone="neutral"
+            />
+            <StatusIndicator
+              label="Risk Engine"
+              value="Standby"
+              tone="warning"
+            />
+          </div>
+
+          {/* Compact telemetry pill on medium screens */}
+          <div className="hidden md:flex xl:hidden items-center gap-1.5">
+            <StatusIndicator
+              label="Exchange"
+              value="Disconnected"
+              tone="neutral"
+            />
+            <StatusIndicator
+              label="Risk"
+              value="Standby"
+              tone="warning"
+              compact
+            />
+          </div>
+
+          {/* Trading Mode Selector (Paper / Live) */}
+          <div
+            role="group"
+            aria-label="Trading mode selector"
+            className={`inline-flex items-center rounded-lg border p-0.5 ${isLiveMode
+                ? 'border-[#ef4444]/40 bg-[#1c1215]'
+                : 'border-[#252c38] bg-[#0b0d10]'
+              }`}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeMode('paper')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${tradingMode === 'paper'
+                  ? 'bg-[#9fe870]/15 text-[#9fe870]'
+                  : 'text-slate-400 hover:text-slate-200'
+                }`}
+            >
+              Paper
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeMode('live')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${isLiveMode
+                  ? 'bg-[#ef4444] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+                }`}
+            >
+              {isLiveMode && (
+                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              )}
+              <span>Live</span>
+            </button>
+          </div>
+
+          {/* Notifications Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setOpenAtPath(location.pathname)
+                setOpenMenu(notifOpen ? 'none' : 'notif')
+              }}
+              aria-label="Notifications"
+              aria-expanded={notifOpen}
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#252c38] bg-[#161b23] text-slate-300 transition-colors hover:border-[#323c4c] hover:text-white"
+            >
+              <Bell className="h-4 w-4" />
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#9fe870]" />
+            </button>
+
+            {notifOpen && (
+              <div className="absolute right-0 mt-2 w-72 rounded-xl border border-[#252c38] bg-[#13171e] p-3 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-[#252c38] pb-2">
+                  <span className="text-xs font-semibold text-slate-100">
+                    System Alerts (Demo)
+                  </span>
+                  <Link
+                    to="/notifications"
+                    onClick={() => setOpenMenu('none')}
+                    className="text-xs font-medium text-[#9fe870] hover:underline"
+                  >
+                    View all
+                  </Link>
+                </div>
+                <ul className="mt-2 space-y-2 text-xs">
+                  <li className="rounded-lg border border-[#252c38] bg-[#181d26] p-2">
+                    <p className="font-medium text-slate-200">
+                      Exchange Feed Disconnected
+                    </p>
+                    <p className="mt-0.5 text-slate-400">
+                      Demo mode active — no external API linked.
+                    </p>
+                  </li>
+                  <li className="rounded-lg border border-[#252c38] bg-[#181d26] p-2">
+                    <p className="font-medium text-slate-200">
+                      Risk Engine on Standby
+                    </p>
+                    <p className="mt-0.5 text-slate-400">
+                      Pre-trade guardrails awaiting simulated feed.
+                    </p>
+                  </li>
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {/* User Profile Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setOpenAtPath(location.pathname)
+                setOpenMenu(profileOpen ? 'none' : 'profile')
+              }}
+              aria-label="User profile menu"
+              aria-expanded={profileOpen}
+              className="inline-flex h-8 items-center gap-2 rounded-lg border border-[#252c38] bg-[#161b23] px-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-[#323c4c] hover:text-white"
+            >
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#202733] text-[#9fe870]">
+                <User className="h-3.5 w-3.5" />
+              </span>
+              <span className="hidden sm:inline">Demo User</span>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            </button>
+
+            {profileOpen && (
+              <div className="absolute right-0 mt-2 w-56 rounded-xl border border-[#252c38] bg-[#13171e] p-2 shadow-2xl">
+                <div className="border-b border-[#252c38] px-2.5 py-2">
+                  <p className="text-xs font-semibold text-slate-100">
+                    Demo Workspace
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Local UI Sandbox • No Account
+                  </p>
+                </div>
+                <div className="mt-1 space-y-0.5 text-xs">
+                  <Link
+                    to="/risk-center"
+                    onClick={() => setOpenMenu('none')}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-slate-300 hover:bg-[#181d26] hover:text-white"
+                  >
+                    <Shield className="h-3.5 w-3.5 text-slate-400" />
+                    Risk Center
+                  </Link>
+                  <Link
+                    to="/settings"
+                    onClick={() => setOpenMenu('none')}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-slate-300 hover:bg-[#181d26] hover:text-white"
+                  >
+                    <User className="h-3.5 w-3.5 text-slate-400" />
+                    Workspace Settings
+                  </Link>
+                  <div className="my-1 border-t border-[#252c38]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu('none')
+                      logoutDemo()
+                      navigate('/login', { replace: true })
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[#f87171] hover:bg-[#ef4444]/10"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    Sign Out (Demo)
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Distinct Live Mode Visual Warning Strip */}
+      {isLiveMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#ef4444]/35 bg-[#ef4444]/12 px-4 py-1.5 text-xs text-[#fca5a5]">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#ef4444]" />
+            <span className="font-semibold uppercase tracking-wide text-[#f87171]">
+              Live Mode Selected (UI Preview)
+            </span>
+            <span className="text-slate-300">
+              No exchange connected. Order execution and real capital deployment are disabled.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onChangeMode('paper')}
+            className="rounded border border-[#ef4444]/40 bg-[#1c1215] px-2 py-0.5 text-[11px] font-medium text-[#fca5a5] hover:bg-[#ef4444]/20"
+          >
+            Return to Paper Mode
+          </button>
+        </div>
+      )}
+    </header>
+  )
+}

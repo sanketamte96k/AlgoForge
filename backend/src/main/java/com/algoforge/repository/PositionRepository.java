@@ -1,0 +1,50 @@
+package com.algoforge.repository;
+
+import com.algoforge.entity.PositionEntity;
+import com.algoforge.enums.LivePositionStatus;
+import jakarta.persistence.LockModeType;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface PositionRepository extends JpaRepository<PositionEntity, Long> {
+
+    Optional<PositionEntity> findByExternalUuid(UUID externalUuid);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PositionEntity p WHERE p.id = :id")
+    Optional<PositionEntity> findByIdForUpdate(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PositionEntity p WHERE p.externalUuid = :externalUuid")
+    Optional<PositionEntity> findByExternalUuidForUpdate(@Param("externalUuid") UUID externalUuid);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        SELECT p
+          FROM PositionEntity p
+         WHERE p.status = :status
+           AND p.exchangeAccount.id = :exchangeAccountId
+           AND p.instrument.id = :instrumentId
+         ORDER BY p.id ASC
+        """)
+    List<PositionEntity> findByStatusAndExchangeAccountIdAndInstrumentIdForUpdate(
+        @Param("status") LivePositionStatus status,
+        @Param("exchangeAccountId") Long exchangeAccountId,
+        @Param("instrumentId") Long instrumentId,
+        Pageable pageable
+    );
+
+    List<PositionEntity> findByStatusAndExchangeAccount_IdAndInstrument_Id(
+        LivePositionStatus status,
+        Long exchangeAccountId,
+        Long instrumentId
+    );
+
+    List<PositionEntity> findByPortfolio_IdAndStatus(Long portfolioId, LivePositionStatus status);
+}
