@@ -5,6 +5,8 @@ import com.algoforge.enums.AccountStatus;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface UserRepository extends JpaRepository<UserEntity, Long> {
@@ -20,4 +22,6 @@ public interface UserRepository extends JpaRepository<UserEntity, Long> {
     boolean existsByUsername(String username);
 
     List<UserEntity> findByAccountStatus(AccountStatus accountStatus);
+
+    Page<UserEntity> findByAccountStatusOrderByIdAsc(AccountStatus accountStatus, Pageable pageable);
 }

@@ -6,7 +6,9 @@ import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -46,5 +48,18 @@ public interface PositionRepository extends JpaRepository<PositionEntity, Long> 
         Long instrumentId
     );
 
+    Slice<PositionEntity> findByStatusAndExchangeAccount_IdAndInstrument_IdOrderByIdAsc(
+        LivePositionStatus status,
+        Long exchangeAccountId,
+        Long instrumentId,
+        Pageable pageable
+    );
+
     List<PositionEntity> findByPortfolio_IdAndStatus(Long portfolioId, LivePositionStatus status);
+
+    Page<PositionEntity> findByPortfolio_IdAndStatusOrderByOpenedAtUtcDescIdDesc(
+        Long portfolioId,
+        LivePositionStatus status,
+        Pageable pageable
+    );
 }

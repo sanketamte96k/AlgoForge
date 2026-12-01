@@ -2,10 +2,14 @@ package com.algoforge.repository;
 
 import com.algoforge.entity.PaperTransactionEntity;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -33,7 +37,42 @@ public interface PaperTransactionRepository extends JpaRepository<PaperTransacti
     @Query("SELECT ptx FROM PaperTransactionEntity ptx WHERE ptx.id IN :ids ORDER BY ptx.id ASC")
     List<PaperTransactionEntity> findAllByIdInForUpdateOrderByIdAsc(@Param("ids") Collection<Long> ids);
 
+    /**
+     * @deprecated Unbounded paper ledger history; use
+     *     {@link #findByPortfolio_IdOrderByOccurredAtUtcDescIdDesc(Long, Pageable)}
+     *     or {@link #findSliceBeforeCursor(Long, Instant, Long, Pageable)} instead.
+     */
+    @Deprecated(since = "16.4.1.2")
     List<PaperTransactionEntity> findByPortfolio_IdOrderByOccurredAtUtcDesc(Long portfolioId);
 
+    Page<PaperTransactionEntity> findByPortfolio_IdOrderByOccurredAtUtcDescIdDesc(Long portfolioId, Pageable pageable);
+
+    @Query("""
+        SELECT ptx
+          FROM PaperTransactionEntity ptx
+         WHERE ptx.portfolio.id = :portfolioId
+           AND (
+               ptx.occurredAtUtc < :cursorOccurredAtUtc
+               OR (ptx.occurredAtUtc = :cursorOccurredAtUtc AND ptx.id < :cursorId)
+           )
+         ORDER BY ptx.occurredAtUtc DESC, ptx.id DESC
+        """)
+    Slice<PaperTransactionEntity> findSliceBeforeCursor(
+        @Param("portfolioId") Long portfolioId,
+        @Param("cursorOccurredAtUtc") Instant cursorOccurredAtUtc,
+        @Param("cursorId") Long cursorId,
+        Pageable pageable
+    );
+
+    /**
+     * @deprecated Unbounded paper session ledger read; use
+     *     {@link #findByPaperTradingSession_IdOrderByOccurredAtUtcDescIdDesc(Long, Pageable)} instead.
+     */
+    @Deprecated(since = "16.4.1.2")
     List<PaperTransactionEntity> findByPaperTradingSession_Id(Long paperTradingSessionId);
+
+    Slice<PaperTransactionEntity> findByPaperTradingSession_IdOrderByOccurredAtUtcDescIdDesc(
+        Long paperTradingSessionId,
+        Pageable pageable
+    );
 }

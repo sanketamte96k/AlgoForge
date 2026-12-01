@@ -6,6 +6,9 @@ import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -35,10 +38,23 @@ public interface PaperOrderRepository extends JpaRepository<PaperOrderEntity, Lo
     @Query("SELECT po FROM PaperOrderEntity po WHERE po.idempotencyKey = :idempotencyKey")
     Optional<PaperOrderEntity> findByIdempotencyKeyForUpdate(@Param("idempotencyKey") String idempotencyKey);
 
+    /**
+     * @deprecated Unbounded session order read; use
+     *     {@link #findByPaperTradingSession_IdAndStatusOrderByCreatedAtUtcDescIdDesc(Long, OrderStatus, Pageable)} instead.
+     */
+    @Deprecated(since = "16.4.1.2")
     List<PaperOrderEntity> findByPaperTradingSession_IdAndStatusOrderByCreatedAtUtcDesc(
         Long paperTradingSessionId,
         OrderStatus status
     );
 
+    Page<PaperOrderEntity> findByPaperTradingSession_IdAndStatusOrderByCreatedAtUtcDescIdDesc(
+        Long paperTradingSessionId,
+        OrderStatus status,
+        Pageable pageable
+    );
+
     List<PaperOrderEntity> findByCorrelationId(String correlationId);
+
+    Slice<PaperOrderEntity> findByCorrelationIdOrderByIdAsc(String correlationId, Pageable pageable);
 }

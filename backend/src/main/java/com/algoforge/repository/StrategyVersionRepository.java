@@ -5,6 +5,9 @@ import com.algoforge.enums.StrategyLifecycleState;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface StrategyVersionRepository extends JpaRepository<StrategyVersionEntity, Long> {
@@ -22,5 +25,13 @@ public interface StrategyVersionRepository extends JpaRepository<StrategyVersion
         Long strategyId
     );
 
+    Page<StrategyVersionEntity> findByLifecycleStateAndStrategy_IdOrderByVersionNumberDescIdDesc(
+        StrategyLifecycleState lifecycleState,
+        Long strategyId,
+        Pageable pageable
+    );
+
     List<StrategyVersionEntity> findBySpecSha256(String specSha256);
+
+    Slice<StrategyVersionEntity> findBySpecSha256OrderByIdDesc(String specSha256, Pageable pageable);
 }

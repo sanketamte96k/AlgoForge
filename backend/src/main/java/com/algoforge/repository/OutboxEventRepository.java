@@ -3,8 +3,12 @@ package com.algoforge.repository;
 import com.algoforge.entity.OutboxEventEntity;
 import com.algoforge.enums.OutboxPublishStatus;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -35,7 +39,38 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEventEntity, 
     )
     List<OutboxEventEntity> claimPendingBatchForUpdateSkipLocked(@Param("limit") int limit);
 
+    /**
+     * @deprecated Unbounded read-only outbox scan; for queue monitoring use
+     *     {@link #findByPublishStatusOrderByCreatedAtUtcAscIdAsc(OutboxPublishStatus, Pageable)}
+     *     or {@link #findNextSliceByPublishStatusAfterCursor(OutboxPublishStatus, Instant, Long, Pageable)}.
+     *     For concurrent dispatcher claiming, always use {@link #claimPendingBatchForUpdateSkipLocked(int)}.
+     */
+    @Deprecated(since = "16.4.1.2")
     List<OutboxEventEntity> findByPublishStatusOrderByCreatedAtUtcAsc(OutboxPublishStatus publishStatus);
 
+    Page<OutboxEventEntity> findByPublishStatusOrderByCreatedAtUtcAscIdAsc(
+        OutboxPublishStatus publishStatus,
+        Pageable pageable
+    );
+
+    @Query("""
+        SELECT oe
+          FROM OutboxEventEntity oe
+         WHERE oe.publishStatus = :publishStatus
+           AND (
+               oe.createdAtUtc > :cursorCreatedAtUtc
+               OR (oe.createdAtUtc = :cursorCreatedAtUtc AND oe.id > :cursorId)
+           )
+         ORDER BY oe.createdAtUtc ASC, oe.id ASC
+        """)
+    Slice<OutboxEventEntity> findNextSliceByPublishStatusAfterCursor(
+        @Param("publishStatus") OutboxPublishStatus publishStatus,
+        @Param("cursorCreatedAtUtc") Instant cursorCreatedAtUtc,
+        @Param("cursorId") Long cursorId,
+        Pageable pageable
+    );
+
     List<OutboxEventEntity> findByCorrelationId(String correlationId);
+
+    Slice<OutboxEventEntity> findByCorrelationIdOrderByIdAsc(String correlationId, Pageable pageable);
 }
