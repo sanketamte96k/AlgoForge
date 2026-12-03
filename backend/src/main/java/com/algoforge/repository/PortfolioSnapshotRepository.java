@@ -24,6 +24,12 @@ public interface PortfolioSnapshotRepository extends JpaRepository<PortfolioSnap
 
     Slice<PortfolioSnapshotEntity> findByPortfolio_IdOrderBySnapshotAtUtcDescIdDesc(Long portfolioId, Pageable pageable);
 
+    Slice<PortfolioSnapshotEntity> findByPortfolio_IdAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        Long afterId,
+        Pageable pageable
+    );
+
     @Query("""
         SELECT ps
           FROM PortfolioSnapshotEntity ps

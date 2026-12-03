@@ -3,6 +3,7 @@ package com.algoforge.repository;
 import com.algoforge.entity.OrderEntity;
 import com.algoforge.enums.LiveOrderStatus;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -67,4 +68,7 @@ public interface OrderRepository extends JpaRepository<OrderEntity, Long> {
     List<OrderEntity> findByCorrelationId(String correlationId);
 
     Slice<OrderEntity> findByCorrelationIdOrderByIdAsc(String correlationId, Pageable pageable);
+
+    @Query("SELECT COUNT(o) FROM OrderEntity o WHERE o.tradingSession.portfolio.id = :portfolioId AND o.status IN :statuses")
+    long countByPortfolioIdAndStatusIn(@Param("portfolioId") Long portfolioId, @Param("statuses") Collection<LiveOrderStatus> statuses);
 }

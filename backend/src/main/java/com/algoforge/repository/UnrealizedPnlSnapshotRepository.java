@@ -41,6 +41,13 @@ public interface UnrealizedPnlSnapshotRepository extends JpaRepository<Unrealize
         Pageable pageable
     );
 
+    Slice<UnrealizedPnlSnapshotEntity> findByPortfolio_IdAndSettlementCurrencyAndCapturedAtUtcLessThanEqualOrderByCapturedAtUtcDescIdDesc(
+        Long portfolioId,
+        String settlementCurrency,
+        Instant cutoffUtc,
+        Pageable pageable
+    );
+
     /**
      * @deprecated Unbounded position snapshot history; use
      *     {@link #findByPosition_IdOrderByCapturedAtUtcDescIdDesc(Long, Pageable)} instead.

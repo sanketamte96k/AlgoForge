@@ -73,4 +73,12 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEventEntity, 
     List<OutboxEventEntity> findByCorrelationId(String correlationId);
 
     Slice<OutboxEventEntity> findByCorrelationIdOrderByIdAsc(String correlationId, Pageable pageable);
+
+    Slice<OutboxEventEntity> findByAggregateTypeAndAggregateIdAndPublishStatusAndIdGreaterThanOrderByIdAsc(
+        String aggregateType,
+        Long aggregateId,
+        OutboxPublishStatus publishStatus,
+        Long afterId,
+        Pageable pageable
+    );
 }

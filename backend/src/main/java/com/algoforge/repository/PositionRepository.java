@@ -3,6 +3,7 @@ package com.algoforge.repository;
 import com.algoforge.entity.PositionEntity;
 import com.algoforge.enums.LivePositionStatus;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -61,5 +62,15 @@ public interface PositionRepository extends JpaRepository<PositionEntity, Long> 
         Long portfolioId,
         LivePositionStatus status,
         Pageable pageable
+    );
+
+    Page<PositionEntity> findByPortfolio_IdOrderByOpenedAtUtcDescIdDesc(Long portfolioId, Pageable pageable);
+
+    long countByPortfolio_IdAndStatusIn(Long portfolioId, Collection<LivePositionStatus> statuses);
+
+    long countByPortfolio_IdAndStrategyVersion_IdAndStatusIn(
+        Long portfolioId,
+        Long strategyVersionId,
+        Collection<LivePositionStatus> statuses
     );
 }

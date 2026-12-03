@@ -3,6 +3,7 @@ package com.algoforge.repository;
 import com.algoforge.entity.PaperOrderEntity;
 import com.algoforge.enums.OrderStatus;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -57,4 +58,25 @@ public interface PaperOrderRepository extends JpaRepository<PaperOrderEntity, Lo
     List<PaperOrderEntity> findByCorrelationId(String correlationId);
 
     Slice<PaperOrderEntity> findByCorrelationIdOrderByIdAsc(String correlationId, Pageable pageable);
+
+    long countByPaperTradingSession_Portfolio_IdAndStatusIn(Long portfolioId, Collection<OrderStatus> statuses);
+
+    Page<PaperOrderEntity> findByPaperTradingSession_Portfolio_IdOrderByCreatedAtUtcDescIdDesc(
+        Long portfolioId,
+        Pageable pageable
+    );
+
+    Page<PaperOrderEntity> findByPaperTradingSession_Portfolio_IdAndStatusInOrderByCreatedAtUtcDescIdDesc(
+        Long portfolioId,
+        Collection<OrderStatus> statuses,
+        Pageable pageable
+    );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT po FROM PaperOrderEntity po WHERE po.paperTradingSession.id = :sessionId AND po.status IN :statuses ORDER BY po.id ASC")
+    List<PaperOrderEntity> findBySessionIdAndStatusInForUpdate(
+        @Param("sessionId") Long sessionId,
+        @Param("statuses") Collection<OrderStatus> statuses,
+        Pageable pageable
+    );
 }

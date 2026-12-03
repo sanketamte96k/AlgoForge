@@ -2,6 +2,7 @@ package com.algoforge.repository;
 
 import com.algoforge.entity.RiskEventEntity;
 import com.algoforge.enums.RiskEventSeverity;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -10,12 +11,17 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface RiskEventRepository extends JpaRepository<RiskEventEntity, Long> {
 
     Optional<RiskEventEntity> findByExternalUuid(UUID externalUuid);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT re FROM RiskEventEntity re WHERE re.externalUuid = :externalUuid")
+    Optional<RiskEventEntity> findByExternalUuidForUpdate(@Param("externalUuid") UUID externalUuid);
 
     /**
      * @deprecated Unbounded risk event history; use
@@ -55,6 +61,13 @@ public interface RiskEventRepository extends JpaRepository<RiskEventEntity, Long
 
     Slice<RiskEventEntity> findByRiskConfiguration_IdOrderByOccurredAtUtcDescIdDesc(
         Long riskConfigurationId,
+        Pageable pageable
+    );
+
+    Page<RiskEventEntity> findAllByOrderByOccurredAtUtcDescIdDesc(Pageable pageable);
+
+    Page<RiskEventEntity> findByPortfolio_IdAndResolvedAtUtcIsNullOrderByOccurredAtUtcDescIdDesc(
+        Long portfolioId,
         Pageable pageable
     );
 }

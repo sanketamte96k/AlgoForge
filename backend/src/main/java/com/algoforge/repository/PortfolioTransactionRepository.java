@@ -88,4 +88,28 @@ public interface PortfolioTransactionRepository extends JpaRepository<PortfolioT
         Long afterId,
         Pageable pageable
     );
+
+    boolean existsByPortfolio_Id(Long portfolioId);
+
+    Slice<PortfolioTransactionEntity> findByPortfolio_IdAndSettlementCurrencyAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        String settlementCurrency,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Slice<PortfolioTransactionEntity> findByPortfolio_IdAndSettlementCurrencyAndOccurredAtUtcGreaterThanEqualAndOccurredAtUtcLessThanAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        String settlementCurrency,
+        Instant fromInclusive,
+        Instant toExclusive,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Optional<PortfolioTransactionEntity> findTop1ByPortfolio_IdAndSettlementCurrencyAndOccurredAtUtcLessThanOrderByOccurredAtUtcDescIdDesc(
+        Long portfolioId,
+        String settlementCurrency,
+        Instant beforeUtc
+    );
 }
