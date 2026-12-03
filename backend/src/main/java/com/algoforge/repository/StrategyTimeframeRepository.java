@@ -11,6 +11,8 @@ public interface StrategyTimeframeRepository extends JpaRepository<StrategyTimef
 
     List<StrategyTimeframeEntity> findByStrategyVersion_Id(Long strategyVersionId);
 
+    List<StrategyTimeframeEntity> findByStrategyVersion_IdOrderByTimeframeAscTfRoleAscIdAsc(Long strategyVersionId);
+
     Optional<StrategyTimeframeEntity> findByStrategyVersion_IdAndTimeframeAndTfRole(
         Long strategyVersionId,
         StrategyTimeframe timeframe,

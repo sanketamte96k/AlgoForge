@@ -9,6 +9,8 @@ public interface StrategyParameterRepository extends JpaRepository<StrategyParam
 
     List<StrategyParameterEntity> findByStrategyVersion_Id(Long strategyVersionId);
 
+    List<StrategyParameterEntity> findByStrategyVersion_IdOrderByParamKeyAscIdAsc(Long strategyVersionId);
+
     Optional<StrategyParameterEntity> findByStrategyVersion_IdAndParamKey(
         Long strategyVersionId,
         String paramKey

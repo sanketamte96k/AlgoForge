@@ -12,5 +12,9 @@ public interface StrategyIndicatorRepository extends JpaRepository<StrategyIndic
         String indicatorAlias
     );
 
+    boolean existsByStrategyVersion_IdAndIndicatorAlias(Long strategyVersionId, String indicatorAlias);
+
     List<StrategyIndicatorEntity> findByStrategyTimeframe_Id(Long strategyTimeframeId);
+
+    List<StrategyIndicatorEntity> findByStrategyVersion_IdOrderByIndicatorAliasAscIdAsc(Long strategyVersionId);
 }

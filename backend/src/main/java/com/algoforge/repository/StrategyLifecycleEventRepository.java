@@ -18,4 +18,9 @@ public interface StrategyLifecycleEventRepository extends JpaRepository<Strategy
         Long strategyVersionId,
         Pageable pageable
     );
+
+    Page<StrategyLifecycleEventEntity> findByStrategyVersion_Strategy_IdOrderByOccurredAtUtcDescIdDesc(
+        Long strategyId,
+        Pageable pageable
+    );
 }
