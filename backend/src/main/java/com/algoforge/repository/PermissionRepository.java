@@ -13,4 +13,6 @@ public interface PermissionRepository extends JpaRepository<PermissionEntity, Lo
     Optional<PermissionEntity> findByPermCode(String permCode);
 
     List<PermissionEntity> findByCategory(String category);
+
+    List<PermissionEntity> findAllByOrderByCategoryAscPermCodeAsc();
 }

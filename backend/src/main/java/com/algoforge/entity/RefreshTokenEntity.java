@@ -1,5 +1,6 @@
 package com.algoforge.entity;
 
+import com.algoforge.common.persistence.UuidV7Generator;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -61,6 +62,9 @@ public class RefreshTokenEntity {
 
     @PrePersist
     protected void onCreate() {
+        if (this.externalUuid == null) {
+            this.externalUuid = UuidV7Generator.generate();
+        }
         if (this.createdAtUtc == null) {
             this.createdAtUtc = Instant.now();
         }
