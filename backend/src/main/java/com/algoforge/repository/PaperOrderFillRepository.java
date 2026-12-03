@@ -4,6 +4,7 @@ import com.algoforge.entity.PaperOrderFillEntity;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -22,4 +23,6 @@ public interface PaperOrderFillRepository extends JpaRepository<PaperOrderFillEn
     List<PaperOrderFillEntity> findByPaperOrder_IdOrderByFilledAtUtcAsc(Long paperOrderId);
 
     Slice<PaperOrderFillEntity> findByPaperOrder_IdOrderByFilledAtUtcAscIdAsc(Long paperOrderId, Pageable pageable);
+
+    Page<PaperOrderFillEntity> findByPaperOrder_IdOrderByFillSequenceAsc(Long paperOrderId, Pageable pageable);
 }

@@ -75,4 +75,13 @@ public interface PaperTransactionRepository extends JpaRepository<PaperTransacti
         Long paperTradingSessionId,
         Pageable pageable
     );
+
+    Slice<PaperTransactionEntity> findByPortfolio_IdAndSettlementCurrencyAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        String settlementCurrency,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Slice<PaperTransactionEntity> findByPaperOrder_IdOrderByIdAsc(Long paperOrderId, Pageable pageable);
 }

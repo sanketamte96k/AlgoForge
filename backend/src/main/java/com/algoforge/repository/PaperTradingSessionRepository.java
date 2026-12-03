@@ -2,6 +2,8 @@ package com.algoforge.repository;
 
 import com.algoforge.entity.PaperTradingSessionEntity;
 import com.algoforge.enums.PaperSessionStatus;
+import jakarta.persistence.LockModeType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -9,10 +11,27 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface PaperTradingSessionRepository extends JpaRepository<PaperTradingSessionEntity, Long> {
 
     Optional<PaperTradingSessionEntity> findByExternalUuid(UUID externalUuid);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT pts FROM PaperTradingSessionEntity pts WHERE pts.id = :id")
+    Optional<PaperTradingSessionEntity> findByIdForUpdate(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT pts FROM PaperTradingSessionEntity pts WHERE pts.externalUuid = :externalUuid")
+    Optional<PaperTradingSessionEntity> findByExternalUuidForUpdate(@Param("externalUuid") UUID externalUuid);
+
+    Optional<PaperTradingSessionEntity> findTop1ByPortfolio_IdAndStrategyVersion_IdAndSessionStatusInOrderByIdDesc(
+        Long portfolioId,
+        Long strategyVersionId,
+        Collection<PaperSessionStatus> statuses
+    );
 
     List<PaperTradingSessionEntity> findBySessionStatusAndStrategyVersion_Id(
         PaperSessionStatus sessionStatus,
