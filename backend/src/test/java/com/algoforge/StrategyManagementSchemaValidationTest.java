@@ -1,7 +1,6 @@
 package com.algoforge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.algoforge.entity.StrategyDeploymentRecordEntity;
@@ -12,12 +11,9 @@ import com.algoforge.entity.StrategyLifecycleEventEntity;
 import com.algoforge.entity.StrategyParameterEntity;
 import com.algoforge.entity.StrategyTimeframeEntity;
 import com.algoforge.entity.StrategyVersionEntity;
-import com.algoforge.entity.UserEntity;
-import com.algoforge.enums.AccountStatus;
 import com.algoforge.enums.DeploymentStatus;
 import com.algoforge.enums.DeploymentTargetMode;
 import com.algoforge.enums.StrategyLifecycleState;
-import com.algoforge.enums.StrategyParamType;
 import com.algoforge.repository.StrategyDeploymentRecordRepository;
 import com.algoforge.repository.StrategyIndicatorRepository;
 import com.algoforge.repository.StrategyInstrumentRepository;
@@ -26,14 +22,10 @@ import com.algoforge.repository.StrategyParameterRepository;
 import com.algoforge.repository.StrategyRepository;
 import com.algoforge.repository.StrategyTimeframeRepository;
 import com.algoforge.repository.StrategyVersionRepository;
-import com.algoforge.repository.UserRepository;
-import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
-import jakarta.persistence.PersistenceException;
 import jakarta.persistence.metamodel.Attribute;
 import jakarta.persistence.metamodel.EntityType;
 import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -41,11 +33,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Runs live Hibernate schema validation (ddl-auto=validate) for V3 Strategy Management
- * entities alongside V1 and V2, plus transactional-rollback verification of V11 triggers.
+ * Runs live strictly read-only Hibernate schema validation (ddl-auto=validate) for V3 Strategy
+ * Management entities alongside V1 and V2 against algoforge_dev. Write-based V11 immutability
+ * trigger verification is isolated in {@link StrategyManagementTriggerIsolationTest}.
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -58,10 +50,8 @@ import org.springframework.transaction.annotation.Transactional;
 class StrategyManagementSchemaValidationTest {
 
     @Autowired private EntityManagerFactory entityManagerFactory;
-    @Autowired private EntityManager entityManager;
     @Autowired private Environment environment;
 
-    @Autowired private UserRepository userRepository;
     @Autowired private StrategyRepository strategyRepository;
     @Autowired private StrategyVersionRepository strategyVersionRepository;
     @Autowired private StrategyParameterRepository strategyParameterRepository;
@@ -159,70 +149,5 @@ class StrategyManagementSchemaValidationTest {
         assertTrue(strategyDeploymentRecordRepository.findByTargetModeAndDeploymentStatusAndStrategyVersion_Id(
             DeploymentTargetMode.PAPER, DeploymentStatus.REQUESTED, 1L
         ).isEmpty());
-    }
-
-    @Test
-    @Transactional
-    void databaseImmutabilityTriggersEnforceLockedVersionAndAllowLifecycleTransition() {
-        UserEntity user = new UserEntity();
-        user.setEmail("strat-test@algoforge.local");
-        user.setUsername("strat_test_user");
-        user.setPasswordHash("$argon2id$test");
-        user.setDisplayName("Strategy Tester");
-        user.setAccountStatus(AccountStatus.ACTIVE);
-        user = userRepository.saveAndFlush(user);
-
-        StrategyEntity strategy = new StrategyEntity();
-        strategy.setOwnerUser(user);
-        strategy.setSlug("test-ema-v3");
-        strategy.setName("Test EMA V3");
-        strategy = strategyRepository.saveAndFlush(strategy);
-
-        StrategyVersionEntity version = new StrategyVersionEntity();
-        version.setStrategy(strategy);
-        version.setCreatedBy(user);
-        version.setVersionSemver("1.0.0");
-        version.setVersionNumber(1);
-        version.setSpecSha256("a".repeat(64));
-        version.setDslSpecJson("{\"entry\":\"ema_cross\"}");
-        version.setLifecycleState(StrategyLifecycleState.DEVELOPMENT);
-        version.setIsImmutable(false);
-        version = strategyVersionRepository.saveAndFlush(version);
-
-        StrategyParameterEntity param = new StrategyParameterEntity();
-        param.setStrategyVersion(version);
-        param.setParamKey("fastEma");
-        param.setParamLabel("Fast EMA");
-        param.setParamType(StrategyParamType.INT);
-        param.setParamValue("12");
-        param = strategyParameterRepository.saveAndFlush(param);
-
-        // Lock version as immutable when entering BACKTESTING
-        version.setLifecycleState(StrategyLifecycleState.BACKTESTING);
-        version.setIsImmutable(true);
-        version.setLockedAtUtc(Instant.now());
-        version = strategyVersionRepository.saveAndFlush(version);
-
-        // Advancing lifecycleState on an immutable version remains permitted by trigger
-        version.setLifecycleState(StrategyLifecycleState.VALIDATION);
-        version = strategyVersionRepository.saveAndFlush(version);
-        assertEquals(StrategyLifecycleState.VALIDATION, version.getLifecycleState());
-
-        // Attempting to mutate dsl_spec_json on immutable version is blocked by V11 trigger
-        Long versionId = version.getId();
-        Long paramId = param.getId();
-        assertThrows(PersistenceException.class, () ->
-            entityManager.createNativeQuery("UPDATE strategy_versions SET spec_sha256 = :sha WHERE id = :id")
-                .setParameter("sha", "b".repeat(64))
-                .setParameter("id", versionId)
-                .executeUpdate()
-        );
-
-        // Attempting to mutate child strategy_parameters after lock is blocked by V11 trigger
-        assertThrows(PersistenceException.class, () ->
-            entityManager.createNativeQuery("UPDATE strategy_parameters SET param_value = '21' WHERE id = :id")
-                .setParameter("id", paramId)
-                .executeUpdate()
-        );
     }
 }
