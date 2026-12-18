@@ -20,6 +20,7 @@ import com.algoforge.entity.FeeRecordEntity;
 import com.algoforge.entity.FundingRecordEntity;
 import com.algoforge.entity.InstrumentEntity;
 import com.algoforge.entity.OutboxEventEntity;
+import com.algoforge.entity.PaperMarketDataHealthEntity;
 import com.algoforge.entity.PaperOrderEntity;
 import com.algoforge.entity.PaperOrderFillEntity;
 import com.algoforge.entity.PaperPositionEntity;
@@ -43,6 +44,7 @@ import com.algoforge.enums.EnvironmentMode;
 import com.algoforge.enums.ExchangeConnectionStatus;
 import com.algoforge.enums.FeeRole;
 import com.algoforge.enums.OrderStatus;
+import com.algoforge.enums.PaperFeedHealthStatus;
 import com.algoforge.enums.OrderType;
 import com.algoforge.enums.OutboxPublishStatus;
 import com.algoforge.enums.PaperSessionStatus;
@@ -200,6 +202,8 @@ class PaperTradingServiceIntegrationTest {
     @Autowired private EmergencyStopEventRepository emergencyStopRepository;
     @Autowired private OutboxEventRepository outboxRepository;
     @Autowired private AuditLogRepository auditLogRepository;
+    @Autowired private com.algoforge.repository.PaperMarketDataHealthRepository marketDataHealthRepository;
+    @Autowired private com.algoforge.service.execution.paper.PaperMarketDataHealthService marketDataHealthService;
 
     private MockMvc mockMvc;
 
@@ -330,6 +334,9 @@ class PaperTradingServiceIntegrationTest {
         ExchangeContractSpecEntity ethSpec = createContractSpec(delta, eth, "ETHUSD");
         ExchangeContractSpecEntity paxgSpec = createContractSpec(delta, paxg, "PAXGUSD");
         ExchangeContractSpecEntity solSpec = createContractSpec(delta, sol, "SOLUSD");
+        seedHealthyFeed(btc, "BTC", new BigDecimal("50000.00000000"));
+        seedHealthyFeed(eth, "ETH", new BigDecimal("2500.00000000"));
+        seedHealthyFeed(paxg, "PAXG", new BigDecimal("2600.00000000"));
 
         StrategyVersionEntity draftVer = createStrategyVersion(op, "paper-draft", "Paper Draft Strategy", StrategyLifecycleState.DEVELOPMENT, false);
         StrategyVersionEntity paperVer = createStrategyVersion(op, "paper-live-v1", "Paper Strategy V1", StrategyLifecycleState.PAPER_TRADING, true);
@@ -1233,6 +1240,14 @@ class PaperTradingServiceIntegrationTest {
         spec.setExchange(exchange);
         spec.setInstrument(instrument);
         spec.setExchangeSymbol(exchangeSymbol);
+        spec.setExchangeProductId(switch (exchangeSymbol.toUpperCase()) {
+            case "BTCUSD" -> 27L;
+            case "ETHUSD" -> 3136L;
+            case "PAXGUSD" -> 123006L;
+            default -> null;
+        });
+        spec.setProductState("live");
+        spec.setTradingStatus("operational");
         spec.setContractType(ContractType.LINEAR);
         spec.setBaseCurrency(instrument.getSymbol().replace("USD", ""));
         spec.setQuoteCurrency("USD");
@@ -1251,7 +1266,7 @@ class PaperTradingServiceIntegrationTest {
         spec.setSupportsConditionalStop(Boolean.TRUE);
         spec.setSupportsReduceOnly(Boolean.TRUE);
         spec.setSpecVerified(Boolean.TRUE);
-        spec.setEffectiveFromUtc(Instant.parse("2026-01-01T00:00:00Z"));
+        spec.setEffectiveFromUtc(Instant.parse("2026-02-01T00:00:00Z"));
         return contractSpecRepository.saveAndFlush(spec);
     }
 
@@ -1319,6 +1334,36 @@ class PaperTradingServiceIntegrationTest {
             .andReturn();
         return objectMapper.readTree(res.getResponse().getContentAsString())
             .path("data").path("accessToken").asString();
+    }
+
+    private void seedHealthyFeed(InstrumentEntity instrument, String canonical, BigDecimal mark) {
+        var prev = SecurityContextHolder.getContext().getAuthentication();
+        try {
+            SecurityContextHolder.getContext().setAuthentication(
+                new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                    "seed-md",
+                    "N/A",
+                    List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("PAPER_TRADE_EXECUTE"))
+                )
+            );
+            marketDataHealthService.recordObservation(
+                new com.algoforge.service.execution.paper.dto.PaperOperationsDtos.RecordMarketObservationRequest(
+                    instrument.getSymbol(),
+                    mark.subtract(BigDecimal.ONE),
+                    mark.add(BigDecimal.ONE),
+                    mark,
+                    Instant.now().minusSeconds(1),
+                    null,
+                    false,
+                    "Test feed initialization"
+                ),
+                null,
+                null,
+                "corr-seed-md-" + canonical
+            );
+        } finally {
+            SecurityContextHolder.getContext().setAuthentication(prev);
+        }
     }
 
     private static void waitUntilReadyAndProvisionAccounts(int port, Path logFile) throws Exception {

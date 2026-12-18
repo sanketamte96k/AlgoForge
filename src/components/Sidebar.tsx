@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
+import { useNotifications } from '../context/notificationsContext'
 import { NAVIGATION_ITEMS } from '../services/navigationConfig'
 import type { NavSection } from '../types/navigation'
 
@@ -25,6 +26,8 @@ export function Sidebar({
   onToggleCollapse,
   onCloseMobile,
 }: SidebarProps) {
+  const { unreadCount } = useNotifications()
+
   const renderNavList = (isCollapsed: boolean, closeOnSelect: boolean) => (
     <nav
       className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-2.5 py-3"
@@ -80,6 +83,23 @@ export function Sidebar({
                           />
                           {!isCollapsed && (
                             <span className="truncate leading-none">{item.label}</span>
+                          )}
+                          {item.id === 'notifications' && unreadCount > 0 && (
+                            isCollapsed ? (
+                              <span
+                                data-testid="sidebar-unread-dot"
+                                aria-label={`${unreadCount} unread notifications`}
+                                className="absolute right-2 top-1.5 h-2 w-2 rounded-full bg-[#9fe870]"
+                              />
+                            ) : (
+                              <span
+                                data-testid="sidebar-unread-badge"
+                                aria-label={`${unreadCount} unread notifications`}
+                                className="ml-auto rounded-full bg-[#9fe870] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[#0b0d10]"
+                              >
+                                {unreadCount > 99 ? '99+' : unreadCount}
+                              </span>
+                            )
                           )}
                         </>
                       )}

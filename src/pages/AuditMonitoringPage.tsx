@@ -1,164 +1,200 @@
-import {
-  Activity,
-  AlertTriangle,
-  ClipboardList,
-  Info,
-  Layers,
-  ReceiptText,
-  Server,
-  ShieldAlert,
-} from 'lucide-react'
-import { lazy, Suspense, useMemo, useState } from 'react'
-import { LoadingFallback } from '../components/LoadingFallback'
+import { ClipboardList, RefreshCw, Server, ShieldAlert } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AuditExplorerAndDrawer } from '../components/audit/AuditExplorerAndDrawer'
+import { SystemHealthAndMonitoring } from '../components/audit/SystemHealthAndMonitoring'
+import { DataStateBanner } from '../components/DataStateBanner'
+import { classifyApiError, type DataViewState } from '../utils/apiErrors'
 import { MetricCard } from '../components/MetricCard'
 import { PageHeader } from '../components/PageHeader'
 import { StatusIndicator } from '../components/StatusIndicator'
-import { AuditExplorerAndDrawer } from '../components/audit/AuditExplorerAndDrawer'
-import { INITIAL_AUDIT_EVENTS } from '../services/mockAuditMonitoringData'
-
-const SystemHealthAndMonitoring = lazy(() =>
-  import('../components/audit/SystemHealthAndMonitoring').then((m) => ({
-    default: m.SystemHealthAndMonitoring,
-  })),
-)
+import { useDemoAuth } from '../context/demoAuth'
+import { auditMonitoringApi } from '../services/auditMonitoringApi'
+import type {
+  AuditLogResponse,
+  SecurityEventResponse,
+  ServiceHealthEventResponse,
+  SystemEventResponse,
+} from '../types/backendDomain'
 
 type AuditTab = 'explorer' | 'health'
 
 export function AuditMonitoringPage() {
+  const { hasBackendSession, hasPermission } = useDemoAuth()
+  const canReadAudit = hasBackendSession && hasPermission('AUDIT_READ')
+  const canReadMonitoring = hasBackendSession && hasPermission('SYSTEM_MONITOR_READ')
+
   const [activeTab, setActiveTab] = useState<AuditTab>('explorer')
+  const [viewState, setViewState] = useState<DataViewState>('loading')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [monitoringError, setMonitoringError] = useState<string | null>(null)
 
-  const kpis = useMemo(() => {
-    const total = INITIAL_AUDIT_EVENTS.length
-    const critical = INITIAL_AUDIT_EVENTS.filter(
-      (e) => e.severity === 'Critical',
-    ).length
-    const riskEvents = INITIAL_AUDIT_EVENTS.filter(
-      (e) =>
-        e.category === 'Risk Events' ||
-        e.category === 'Risk Configuration' ||
-        e.category === 'Emergency Actions',
-    ).length
-    const strategyChanges = INITIAL_AUDIT_EVENTS.filter(
-      (e) =>
-        e.category === 'Strategy Creation and Modification' ||
-        e.category === 'Strategy Version Changes',
-    ).length
-    const executionEvents = INITIAL_AUDIT_EVENTS.filter(
-      (e) =>
-        e.category === 'Orders and Executions' ||
-        e.category === 'Manual Exits',
-    ).length
-    const systemWarnings = INITIAL_AUDIT_EVENTS.filter(
-      (e) => e.severity === 'Warning',
-    ).length
+  const [auditLogs, setAuditLogs] = useState<AuditLogResponse[]>([])
+  const [securityEvents, setSecurityEvents] = useState<SecurityEventResponse[]>([])
+  const [healthComponents, setHealthComponents] = useState<ServiceHealthEventResponse[]>([])
+  const [systemEvents, setSystemEvents] = useState<SystemEventResponse[]>([])
 
-    return {
-      total,
-      critical,
-      riskEvents,
-      strategyChanges,
-      executionEvents,
-      systemWarnings,
+  const requestSeqRef = useRef(0)
+
+  const loadAuditAndMonitoring = useCallback(async () => {
+    if (!hasBackendSession) {
+      setViewState('unauthenticated')
+      setErrorMessage(
+        'Sign in with a backend account carrying AUDIT_READ or SYSTEM_MONITOR_READ to inspect audit logs and infrastructure health.',
+      )
+      return
     }
-  }, [])
+    if (!canReadAudit && !canReadMonitoring) {
+      setViewState('unauthorized')
+      setErrorMessage('Missing AUDIT_READ or SYSTEM_MONITOR_READ permission.')
+      return
+    }
+
+    const seq = ++requestSeqRef.current
+    setViewState('loading')
+    setMonitoringError(null)
+
+    try {
+      const [logsRes, secRes] = canReadAudit
+        ? await Promise.all([
+            auditMonitoringApi.queryAuditLogs({ page: 0, size: 50 }),
+            auditMonitoringApi.querySecurityEvents({ page: 0, size: 20 }),
+          ])
+        : [
+            { items: [], page: 0, size: 50, hasNext: false, totalElements: 0, totalPages: 0 },
+            { items: [], page: 0, size: 20, hasNext: false, totalElements: 0, totalPages: 0 },
+          ]
+
+      if (seq !== requestSeqRef.current) return
+      setAuditLogs(logsRes.items)
+      setSecurityEvents(secRes.items)
+
+      if (canReadMonitoring) {
+        try {
+          const [healthRes, sysEventsRes] = await Promise.all([
+            auditMonitoringApi.getLatestServiceHealth({ page: 0, size: 20 }),
+            auditMonitoringApi.querySystemEvents({ page: 0, size: 20 }),
+          ])
+          if (seq !== requestSeqRef.current) return
+          setHealthComponents(healthRes.items)
+          setSystemEvents(sysEventsRes.items)
+        } catch (err) {
+          if (seq !== requestSeqRef.current) return
+          setMonitoringError(classifyApiError(err).message)
+        }
+      }
+
+      setViewState('ready')
+    } catch (error) {
+      if (seq !== requestSeqRef.current) return
+      const classified = classifyApiError(error)
+      setViewState(classified.state)
+      setErrorMessage(classified.message)
+    }
+  }, [hasBackendSession, canReadAudit, canReadMonitoring])
+
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadAuditAndMonitoring()
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [loadAuditAndMonitoring])
+
+  const downOrDegraded = healthComponents.filter(
+    (c) => c.healthStatus === 'DOWN' || c.healthStatus === 'DEGRADED',
+  ).length
 
   return (
     <div className="space-y-4 sm:space-y-5">
       <PageHeader
         title="Audit & Monitoring"
-        description="Immutable audit trail explorer, honest Phase 1 infrastructure connectivity status, and simulated telemetry."
-        badge="SIMULATED DEMO DATA"
+        description="Read-only immutable audit logs, security events, and recorded backend component health snapshots."
+        badge="IMMUTABLE AUDIT"
         actions={
-          <StatusIndicator
-            label="Backend Stack"
-            value="Not Connected"
-            tone="danger"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusIndicator
+              label="Backend API"
+              value={hasBackendSession ? 'Authenticated' : 'Not Signed In'}
+              tone={hasBackendSession ? 'success' : 'neutral'}
+            />
+            <button
+              type="button"
+              disabled={!canReadAudit && !canReadMonitoring}
+              onClick={() => void loadAuditAndMonitoring()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#252c38] bg-[#13171e] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-[#323c4c] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+          </div>
         }
       />
 
-      <div className="flex items-center gap-2 rounded-lg border border-[#252c38] bg-[#13171e] px-3.5 py-2.5 text-xs text-slate-400">
-        <Info className="h-4 w-4 shrink-0 text-[#9fe870]" aria-hidden="true" />
-        <span>
-          <strong className="text-slate-200">SIMULATED DEMO DATA:</strong>{' '}
-          Audit logs and telemetry metrics are local frontend simulations. Backend API, Database, Redis, RabbitMQ, Quant Engine, and Exchange are currently Not Connected.
-        </span>
-      </div>
+      {viewState !== 'ready' && (
+        <DataStateBanner
+          state={viewState}
+          title="Audit & Monitoring Status"
+          message={errorMessage}
+          onRetry={
+            viewState !== 'unauthenticated' ? () => void loadAuditAndMonitoring() : undefined
+          }
+        />
+      )}
 
-      {/* 1. Audit Dashboard (6 KPI Cards) */}
-      <section
-        aria-label="Audit and monitoring summary"
-        className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
-      >
+      <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
-          label="Total Audit Events"
-          value={String(kpis.total)}
-          delta="Immutable"
+          label="Audit Log Records"
+          value={String(auditLogs.length)}
+          delta={canReadAudit ? 'Loaded' : 'AUDIT_READ required'}
           deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA"
           icon={<ClipboardList className="h-4 w-4" />}
         />
         <MetricCard
-          label="Critical Events"
-          value={String(kpis.critical)}
-          delta="Critical"
-          deltaTone={kpis.critical > 0 ? 'loss' : 'neutral'}
-          sublabel="SIMULATED DEMO DATA"
-          icon={<AlertTriangle className="h-4 w-4" />}
-        />
-        <MetricCard
-          label="Risk Events"
-          value={String(kpis.riskEvents)}
-          delta="Risk & Emerg."
+          label="Security Events"
+          value={String(securityEvents.length)}
+          delta="Identity & RBAC"
           deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA"
           icon={<ShieldAlert className="h-4 w-4" />}
         />
         <MetricCard
-          label="Strategy Changes"
-          value={String(kpis.strategyChanges)}
-          delta="Versions"
-          deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA"
-          icon={<Layers className="h-4 w-4" />}
+          label="Health Snapshots"
+          value={String(healthComponents.length)}
+          delta={
+            downOrDegraded > 0
+              ? `${downOrDegraded} degraded/down`
+              : healthComponents.length > 0
+                ? 'All reported UP'
+                : 'None reported'
+          }
+          deltaTone={downOrDegraded > 0 ? 'loss' : 'neutral'}
+          icon={<Server className="h-4 w-4" />}
         />
         <MetricCard
-          label="Execution Events"
-          value={String(kpis.executionEvents)}
-          delta="Orders / Exits"
+          label="System Events"
+          value={String(systemEvents.length)}
+          delta={canReadMonitoring ? 'Monitoring active' : 'SYSTEM_MONITOR_READ required'}
           deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA"
-          icon={<ReceiptText className="h-4 w-4" />}
-        />
-        <MetricCard
-          label="System Warnings"
-          value={String(kpis.systemWarnings)}
-          delta="Warnings"
-          deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA"
-          icon={<Activity className="h-4 w-4" />}
         />
       </section>
 
-      {/* Tabs */}
-      <div
-        role="tablist"
-        aria-label="Audit and monitoring views"
-        className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3"
-      >
+      <div role="tablist" className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3">
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'explorer'}
           onClick={() => setActiveTab('explorer')}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium ${
             activeTab === 'explorer'
               ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
               : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
           }`}
         >
           <ClipboardList className="h-3.5 w-3.5" />
-          <span>Audit Event Explorer ({INITIAL_AUDIT_EVENTS.length})</span>
+          <span>Audit Log Explorer</span>
         </button>
 
         <button
@@ -166,25 +202,35 @@ export function AuditMonitoringPage() {
           role="tab"
           aria-selected={activeTab === 'health'}
           onClick={() => setActiveTab('health')}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium ${
             activeTab === 'health'
               ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
               : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
           }`}
         >
           <Server className="h-3.5 w-3.5" />
-          <span>System Health, Telemetry & Incidents</span>
+          <span>System Health &amp; Telemetry</span>
         </button>
       </div>
 
-      {activeTab === 'explorer' && (
-        <AuditExplorerAndDrawer events={INITIAL_AUDIT_EVENTS} />
-      )}
+      {activeTab === 'explorer' &&
+        (canReadAudit ? (
+          <AuditExplorerAndDrawer logs={auditLogs} />
+        ) : (
+          <DataStateBanner
+            state="unauthorized"
+            title="AUDIT_READ Permission Required"
+            message="Audit logs require AUDIT_READ authority."
+          />
+        ))}
 
       {activeTab === 'health' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading System Health & Telemetry..." />}>
-          <SystemHealthAndMonitoring />
-        </Suspense>
+        <SystemHealthAndMonitoring
+          canReadMonitoring={canReadMonitoring}
+          components={healthComponents}
+          systemEvents={systemEvents}
+          monitoringError={monitoringError}
+        />
       )}
     </div>
   )

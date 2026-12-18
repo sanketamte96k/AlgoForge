@@ -1,34 +1,81 @@
-export type NotificationSeverity = 'Critical' | 'Warning' | 'Informational'
+export type NotificationCategory = 'CRITICAL' | 'WARNING' | 'INFORMATIONAL'
 
-export type NotificationSource =
-  | 'Strategy Validation'
-  | 'Paper Trading'
-  | 'Live Deployment Review'
-  | 'Order Execution'
-  | 'Unknown Order State'
-  | 'Risk Limit Breach'
-  | 'Emergency Risk Action'
-  | 'Market Data Interruption'
-  | 'System Health'
-
-export interface NotificationItem {
-  id: string
+export interface NotificationRecord {
+  externalUuid: string
+  userExternalUuid: string
+  templateCode: string
+  category: NotificationCategory
+  eventSource: string
   title: string
   message: string
-  category: NotificationSeverity
-  source: NotificationSource
-  timestamp: string
-  read: boolean
-  relatedStrategy?: string
-  relatedOrderId?: string
-  relatedRoute?: string
+  metadataJson: string | null
+  isRead: boolean
+  readAtUtc: string | null
+  deletedAtUtc: string | null
+  idempotencyKey: string | null
+  correlationId: string | null
+  strategyVersionUuid: string | null
+  orderUuid: string | null
+  paperTradingSessionUuid: string | null
+  paperOrderUuid: string | null
+  riskEventUuid: string | null
+  createdAtUtc: string
 }
 
-export interface NotificationPreferences {
-  inAppEnabled: boolean
-  emailUiEnabled: boolean
-  browserUiEnabled: boolean
-  criticalAlerts: boolean
-  warningAlerts: boolean
-  informationalAlerts: boolean
+export interface NotificationFeedQuery {
+  isRead?: boolean
+  category?: NotificationCategory
+  page?: number
+  size?: number
 }
+
+export interface NotificationUnreadCountResponse {
+  unreadCount: number
+}
+
+export interface MarkAllNotificationsReadResponse {
+  markedCount: number
+}
+
+export interface NotificationPreferenceRecord {
+  eventSource: string
+  inAppEnabled: boolean
+  websocketToastEnabled: boolean
+  minSeverity: NotificationCategory
+  muteUntilUtc: string | null
+  currentlyMuted: boolean
+  createdAtUtc: string | null
+  updatedAtUtc: string | null
+}
+
+export interface UpdateNotificationPreferenceRequest {
+  inAppEnabled: boolean
+  websocketToastEnabled: boolean
+  minSeverity: NotificationCategory
+  muteUntilUtc: string | null
+}
+
+export interface WebSocketNotificationMessage {
+  notificationId: string
+  deduplicationKey: string | null
+  templateCode: string
+  category: NotificationCategory
+  eventSource: string
+  title: string
+  message: string
+  correlationId: string | null
+  strategyVersionUuid: string | null
+  orderUuid: string | null
+  paperTradingSessionUuid: string | null
+  paperOrderUuid: string | null
+  riskEventUuid: string | null
+  createdAtUtc: string
+}
+
+export type WebSocketConnectionStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'auth_error'
+  | 'unavailable'

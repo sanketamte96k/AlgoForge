@@ -16,6 +16,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AuthVisualPanel } from '../components/auth/AuthVisualPanel'
 import { useDemoAuth } from '../context/demoAuth'
+import { ApiClientError } from '../services/apiClient'
 
 type AuthStep = 'login' | 'forgot' | 'otp'
 
@@ -23,7 +24,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export function LoginPage() {
   const navigate = useNavigate()
-  const { completeDemoLogin } = useDemoAuth()
+  const { completeDemoLogin, loginWithBackend } = useDemoAuth()
 
   const [step, setStep] = useState<AuthStep>('login')
 
@@ -58,19 +59,15 @@ export function LoginPage() {
     return () => clearPendingTimer()
   }, [])
 
-  const handleLoginSubmit = (e: FormEvent) => {
+  const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    const trimmedEmail = email.trim()
-    if (!trimmedEmail) {
-      setLoginError('Please enter an email address.')
+    const trimmedIdentifier = email.trim()
+    if (!trimmedIdentifier) {
+      setLoginError('Please enter your username or email address.')
       return
     }
-    if (!EMAIL_PATTERN.test(trimmedEmail)) {
-      setLoginError('Please enter a valid email address.')
-      return
-    }
-    if (!password.trim()) {
-      setLoginError('Please enter a password to continue in demo mode.')
+    if (!password) {
+      setLoginError('Please enter your password.')
       return
     }
 
@@ -78,14 +75,40 @@ export function LoginPage() {
     setIsSubmitting(true)
     clearPendingTimer()
 
-    timerRef.current = window.setTimeout(() => {
-      setIsSubmitting(false)
+    try {
+      await loginWithBackend(trimmedIdentifier, password)
       setPassword('')
       setShowPassword(false)
-      setOtpCode('')
-      setOtpError(null)
-      setStep('otp')
-    }, 450)
+      navigate('/', { replace: true })
+    } catch (error) {
+      if (error instanceof ApiClientError) {
+        if (error.status === 0) {
+          setLoginError(
+            `${error.message} You can retry or enter Offline Demo Preview below.`,
+          )
+        } else {
+          setLoginError(error.message)
+        }
+      } else {
+        setLoginError('Authentication failed. Verify your credentials and try again.')
+      }
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleEnterDemoPreview = () => {
+    const trimmedEmail = email.trim()
+    if (trimmedEmail && !EMAIL_PATTERN.test(trimmedEmail)) {
+      setLoginError('Please enter a valid email address or clear it for demo preview.')
+      return
+    }
+    setLoginError(null)
+    setPassword('')
+    setShowPassword(false)
+    setOtpCode('')
+    setOtpError(null)
+    setStep('otp')
   }
 
   const handleForgotSubmit = (e: FormEvent) => {
@@ -152,11 +175,11 @@ export function LoginPage() {
                 </span>
               </div>
               <span className="rounded border border-[#252c38] bg-[#161b23] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Demo UI
+                Terminal Auth
               </span>
             </div>
 
-            {/* Simulated Demo Auth Banner */}
+            {/* Auth Session Info Banner */}
             <div
               role="note"
               className="flex items-start gap-2.5 rounded-xl border border-[#9fe870]/30 bg-[#13171e] px-3.5 py-2.5 text-xs text-slate-300"
@@ -167,10 +190,10 @@ export function LoginPage() {
               />
               <div>
                 <p className="font-semibold text-[#9fe870]">
-                  DEMO LOGIN — Authentication is simulated
+                  JWT Backend Sign-In & Offline Demo Preview
                 </p>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                  Frontend prototype only. No backend server, database, or credential storage is connected, and no real security session is established.
+                  Sign in with your AlgoForge backend account for live REST & WebSocket notifications, or open the isolated Offline Demo Preview without a backend session.
                 </p>
               </div>
             </div>
@@ -184,7 +207,7 @@ export function LoginPage() {
                       Welcome back
                     </h1>
                     <p className="text-xs text-slate-400">
-                      Enter any demo credentials below to preview the AlgoForge trading terminal.
+                      Enter your AlgoForge username or email and password to authenticate.
                     </p>
                   </header>
 
@@ -211,7 +234,7 @@ export function LoginPage() {
                         htmlFor="login-email"
                         className="block font-medium text-slate-300"
                       >
-                        Email address
+                        Username or email
                       </label>
                       <div className="relative">
                         <Mail
@@ -220,14 +243,14 @@ export function LoginPage() {
                         />
                         <input
                           id="login-email"
-                          type="email"
-                          autoComplete="email"
+                          type="text"
+                          autoComplete="username"
                           value={email}
                           onChange={(e) => {
                             setEmail(e.target.value)
                             if (loginError) setLoginError(null)
                           }}
-                          placeholder="operator@algoforge.demo"
+                          placeholder="trader@algoforge.io or username"
                           className="h-10 w-full rounded-lg border border-[#252c38] bg-[#0b0d10] pl-9 pr-3 text-sm text-slate-100 placeholder:text-slate-500 outline-none transition-colors focus:border-[#9fe870]"
                         />
                       </div>
@@ -254,7 +277,7 @@ export function LoginPage() {
                             setPassword(e.target.value)
                             if (loginError) setLoginError(null)
                           }}
-                          placeholder="Enter any non-empty demo password"
+                          placeholder="Enter your password"
                           className="h-10 w-full rounded-lg border border-[#252c38] bg-[#0b0d10] pl-9 pr-10 text-sm text-slate-100 placeholder:text-slate-500 outline-none transition-colors focus:border-[#9fe870]"
                         />
                         <button
@@ -310,11 +333,20 @@ export function LoginPage() {
                             className="h-4 w-4 animate-spin"
                             aria-hidden="true"
                           />
-                          <span>Signing In (Demo)...</span>
+                          <span>Signing In...</span>
                         </>
                       ) : (
                         <span>Sign In</span>
                       )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={handleEnterDemoPreview}
+                      className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-[#252c38] bg-[#161b23] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-[#323c4c] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <span>Enter Offline Demo Preview</span>
                     </button>
                   </form>
                 </div>

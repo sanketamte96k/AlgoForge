@@ -162,8 +162,8 @@ class PrivilegeSeparationIsolationTest {
             }
         }
 
-        // All 94 JPA entities loaded & validated under restricted runtime account
-        assertEquals(94, entityManagerFactory.getMetamodel().getEntities().size());
+        // All 105 JPA entities loaded & validated under restricted runtime account
+        assertEquals(105, entityManagerFactory.getMetamodel().getEntities().size());
 
         // Positive CRUD (INSERT -> SELECT -> UPDATE -> DELETE) succeeds for runtime user
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
@@ -223,7 +223,7 @@ class PrivilegeSeparationIsolationTest {
             }
             try (var rs = stmt.executeQuery("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1")) {
                 assertTrue(rs.next());
-                assertEquals(12, rs.getInt(1));
+                assertEquals(19, rs.getInt(1));
             }
             assertPrivilegeDenied(stmt, "SELECT * FROM " + UNRELATED_DB + ".sentinel");
         }

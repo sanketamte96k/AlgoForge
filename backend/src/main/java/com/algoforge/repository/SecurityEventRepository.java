@@ -1,6 +1,8 @@
 package com.algoforge.repository;
 
 import com.algoforge.entity.SecurityEventEntity;
+import com.algoforge.enums.SecurityEventOutcome;
+import com.algoforge.enums.SecurityEventSeverity;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -52,6 +54,27 @@ public interface SecurityEventRepository extends JpaRepository<SecurityEventEnti
 
     Page<SecurityEventEntity> findBySecurityEventTypeOrderByOccurredAtUtcDescIdDesc(
         String securityEventType,
+        Pageable pageable
+    );
+
+    @Query("""
+        SELECT se
+          FROM SecurityEventEntity se
+         WHERE (:securityEventType IS NULL OR se.securityEventType = :securityEventType)
+           AND (:severity IS NULL OR se.severity = :severity)
+           AND (:outcome IS NULL OR se.outcome = :outcome)
+           AND (:userId IS NULL OR se.user.id = :userId)
+           AND (:fromUtc IS NULL OR se.occurredAtUtc >= :fromUtc)
+           AND (:toUtc IS NULL OR se.occurredAtUtc <= :toUtc)
+         ORDER BY se.occurredAtUtc DESC, se.id DESC
+        """)
+    Page<SecurityEventEntity> findFilteredSecurityEvents(
+        @Param("securityEventType") String securityEventType,
+        @Param("severity") SecurityEventSeverity severity,
+        @Param("outcome") SecurityEventOutcome outcome,
+        @Param("userId") Long userId,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc,
         Pageable pageable
     );
 }

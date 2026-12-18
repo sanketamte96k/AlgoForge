@@ -1,10 +1,12 @@
 package com.algoforge.repository;
 
 import com.algoforge.entity.HistoricalCandleEntity;
+import com.algoforge.enums.CandleQualityFlag;
 import com.algoforge.enums.StrategyTimeframe;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -81,4 +83,116 @@ public interface HistoricalCandleRepository extends JpaRepository<HistoricalCand
     List<HistoricalCandleEntity> findByHistoricalDataJob_Id(Long historicalDataJobId);
 
     Slice<HistoricalCandleEntity> findByHistoricalDataJob_IdOrderByIdAsc(Long historicalDataJobId, Pageable pageable);
+
+    @Query(
+        value = """
+            SELECT c
+              FROM HistoricalCandleEntity c
+              JOIN FETCH c.marketDataSource s
+             WHERE c.exchange.id = :exchangeId
+               AND c.instrument.id = :instrumentId
+               AND c.timeframe = :timeframe
+               AND (:fromUtc IS NULL OR c.openTimeUtc >= :fromUtc)
+               AND (:toUtc IS NULL OR c.openTimeUtc < :toUtc)
+               AND (:closedOnly = FALSE OR c.isClosed = TRUE)
+             ORDER BY c.openTimeUtc ASC, c.id ASC
+            """,
+        countQuery = """
+            SELECT COUNT(c)
+              FROM HistoricalCandleEntity c
+             WHERE c.exchange.id = :exchangeId
+               AND c.instrument.id = :instrumentId
+               AND c.timeframe = :timeframe
+               AND (:fromUtc IS NULL OR c.openTimeUtc >= :fromUtc)
+               AND (:toUtc IS NULL OR c.openTimeUtc < :toUtc)
+               AND (:closedOnly = FALSE OR c.isClosed = TRUE)
+            """
+    )
+    Page<HistoricalCandleEntity> findStoredCandlesInRange(
+        @Param("exchangeId") Long exchangeId,
+        @Param("instrumentId") Long instrumentId,
+        @Param("timeframe") StrategyTimeframe timeframe,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc,
+        @Param("closedOnly") boolean closedOnly,
+        Pageable pageable
+    );
+
+    @Query("""
+        SELECT c.openTimeUtc
+          FROM HistoricalCandleEntity c
+         WHERE c.exchange.id = :exchangeId
+           AND c.instrument.id = :instrumentId
+           AND c.timeframe = :timeframe
+           AND c.openTimeUtc >= :fromUtc
+           AND c.openTimeUtc < :toUtc
+         ORDER BY c.openTimeUtc ASC
+        """)
+    Slice<Instant> findOpenTimesInRange(
+        @Param("exchangeId") Long exchangeId,
+        @Param("instrumentId") Long instrumentId,
+        @Param("timeframe") StrategyTimeframe timeframe,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc,
+        Pageable pageable
+    );
+
+    @Query("""
+        SELECT MIN(c.openTimeUtc), MAX(c.closeTimeUtc), COUNT(c)
+          FROM HistoricalCandleEntity c
+         WHERE c.exchange.id = :exchangeId
+           AND c.instrument.id = :instrumentId
+           AND c.timeframe = :timeframe
+           AND c.isClosed = TRUE
+        """)
+    List<Object[]> summarizeCoverage(
+        @Param("exchangeId") Long exchangeId,
+        @Param("instrumentId") Long instrumentId,
+        @Param("timeframe") StrategyTimeframe timeframe
+    );
+
+    @Query("""
+        SELECT MIN(c.openTimeUtc), MAX(c.closeTimeUtc), COUNT(c)
+          FROM HistoricalCandleEntity c
+         WHERE c.exchange.id = :exchangeId
+           AND c.instrument.id = :instrumentId
+           AND c.timeframe = :timeframe
+           AND c.isClosed = TRUE
+           AND c.openTimeUtc >= :fromUtc
+           AND c.openTimeUtc < :toUtc
+        """)
+    List<Object[]> summarizeCoverageInRange(
+        @Param("exchangeId") Long exchangeId,
+        @Param("instrumentId") Long instrumentId,
+        @Param("timeframe") StrategyTimeframe timeframe,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc
+    );
+
+    long countByExchange_IdAndInstrument_IdAndTimeframeAndQualityFlag(
+        Long exchangeId,
+        Long instrumentId,
+        StrategyTimeframe timeframe,
+        CandleQualityFlag qualityFlag
+    );
+
+    @Query("""
+        SELECT COUNT(c)
+          FROM HistoricalCandleEntity c
+         WHERE c.exchange.id = :exchangeId
+           AND c.instrument.id = :instrumentId
+           AND c.timeframe = :timeframe
+           AND c.isClosed = TRUE
+           AND c.qualityFlag = :qualityFlag
+           AND c.openTimeUtc >= :fromUtc
+           AND c.openTimeUtc < :toUtc
+        """)
+    long countByQualityInRange(
+        @Param("exchangeId") Long exchangeId,
+        @Param("instrumentId") Long instrumentId,
+        @Param("timeframe") StrategyTimeframe timeframe,
+        @Param("qualityFlag") CandleQualityFlag qualityFlag,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc
+    );
 }

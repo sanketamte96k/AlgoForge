@@ -84,4 +84,8 @@ public interface PaperTransactionRepository extends JpaRepository<PaperTransacti
     );
 
     Slice<PaperTransactionEntity> findByPaperOrder_IdOrderByIdAsc(Long paperOrderId, Pageable pageable);
+
+    boolean existsByPortfolio_Id(Long portfolioId);
+
+    boolean existsByPortfolio_IdAndOccurredAtUtcAfter(Long portfolioId, Instant afterUtc);
 }

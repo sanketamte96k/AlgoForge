@@ -66,11 +66,24 @@ public class PaperTradingSessionEntity {
     @Column(name = "risk_per_trade_pct", nullable = false, precision = 10, scale = 4)
     private BigDecimal riskPerTradePct;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "config_snapshot_json", updatable = false, columnDefinition = "JSON")
+    private String configSnapshotJson;
+
     @Column(name = "started_at_utc", nullable = false, updatable = false)
     private Instant startedAtUtc;
 
     @Column(name = "stopped_at_utc")
     private Instant stoppedAtUtc;
+
+    @Column(name = "halt_reason", length = 500)
+    private String haltReason;
+
+    @Column(name = "recovery_count", nullable = false)
+    private Integer recoveryCount = 0;
+
+    @Column(name = "last_recovered_at_utc")
+    private Instant lastRecoveredAtUtc;
 
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     private Instant createdAtUtc;
@@ -89,6 +102,9 @@ public class PaperTradingSessionEntity {
         }
         if (this.createdAtUtc == null) {
             this.createdAtUtc = now;
+        }
+        if (this.recoveryCount == null) {
+            this.recoveryCount = 0;
         }
         this.updatedAtUtc = now;
     }
@@ -180,6 +196,38 @@ public class PaperTradingSessionEntity {
 
     public void setStoppedAtUtc(Instant stoppedAtUtc) {
         this.stoppedAtUtc = stoppedAtUtc;
+    }
+
+    public String getConfigSnapshotJson() {
+        return configSnapshotJson;
+    }
+
+    public void setConfigSnapshotJson(String configSnapshotJson) {
+        this.configSnapshotJson = configSnapshotJson;
+    }
+
+    public String getHaltReason() {
+        return haltReason;
+    }
+
+    public void setHaltReason(String haltReason) {
+        this.haltReason = haltReason;
+    }
+
+    public Integer getRecoveryCount() {
+        return recoveryCount;
+    }
+
+    public void setRecoveryCount(Integer recoveryCount) {
+        this.recoveryCount = recoveryCount;
+    }
+
+    public Instant getLastRecoveredAtUtc() {
+        return lastRecoveredAtUtc;
+    }
+
+    public void setLastRecoveredAtUtc(Instant lastRecoveredAtUtc) {
+        this.lastRecoveredAtUtc = lastRecoveredAtUtc;
     }
 
     public Instant getCreatedAtUtc() {

@@ -2,6 +2,7 @@ package com.algoforge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.algoforge.enums.BacktestStatus;
@@ -61,68 +62,115 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Verifies against algoforge_dev (with Hibernate ddl-auto=validate and zero test writes)
- * that all new Pageable, Page, Slice, and keyset/seek repository query methods compile cleanly
- * and return empty pages/slices on an empty schema.
+ * Verifies against an isolated disposable V1-V13 MySQL instance (with Hibernate
+ * ddl-auto=validate) that all new Pageable, Page, Slice, and keyset/seek
+ * repository query methods compile cleanly and return empty pages/slices on an
+ * empty schema.
  */
 @SpringBootTest(
-    classes = AlgoForgeApplication.class,
-    webEnvironment = SpringBootTest.WebEnvironment.MOCK,
-    properties = {
-        "spring.jpa.hibernate.ddl-auto=validate",
-        "spring.flyway.enabled=false"
-    }
+        classes = AlgoForgeApplication.class,
+        webEnvironment = SpringBootTest.WebEnvironment.MOCK,
+        properties = {
+            "spring.jpa.hibernate.ddl-auto=validate",
+            "spring.flyway.enabled=false"
+        }
 )
 class PaginationReadOnlyTest {
 
-    @Autowired private DataSource dataSource;
-    @Autowired private Environment environment;
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
-    @Autowired private HistoricalCandleRepository historicalCandleRepository;
-    @Autowired private FundingRateRecordRepository fundingRateRecordRepository;
-    @Autowired private BacktestRunRepository backtestRunRepository;
-    @Autowired private BacktestTradeRepository backtestTradeRepository;
-    @Autowired private BacktestEquitySnapshotRepository backtestEquitySnapshotRepository;
-    @Autowired private SignalRepository signalRepository;
-    @Autowired private PortfolioTransactionRepository portfolioTransactionRepository;
-    @Autowired private PortfolioSnapshotRepository portfolioSnapshotRepository;
-    @Autowired private DailyPnlRepository dailyPnlRepository;
-    @Autowired private PaperPositionRepository paperPositionRepository;
-    @Autowired private PaperOrderRepository paperOrderRepository;
-    @Autowired private PaperOrderFillRepository paperOrderFillRepository;
-    @Autowired private PaperTransactionRepository paperTransactionRepository;
-    @Autowired private PaperPortfolioSnapshotRepository paperPortfolioSnapshotRepository;
-    @Autowired private PaperDailyPnlRepository paperDailyPnlRepository;
-    @Autowired private OrderRepository orderRepository;
-    @Autowired private OrderFillRepository orderFillRepository;
-    @Autowired private PositionRepository positionRepository;
-    @Autowired private PositionEventRepository positionEventRepository;
-    @Autowired private TradeTransactionRepository tradeTransactionRepository;
-    @Autowired private ExecutionEventRepository executionEventRepository;
-    @Autowired private RealizedPnlRecordRepository realizedPnlRecordRepository;
-    @Autowired private UnrealizedPnlSnapshotRepository unrealizedPnlSnapshotRepository;
-    @Autowired private FeeRecordRepository feeRecordRepository;
-    @Autowired private FundingRecordRepository fundingRecordRepository;
-    @Autowired private RiskEventRepository riskEventRepository;
-    @Autowired private MarginSnapshotRepository marginSnapshotRepository;
-    @Autowired private ExposureSnapshotRepository exposureSnapshotRepository;
-    @Autowired private LeverageHistoryRepository leverageHistoryRepository;
-    @Autowired private NotificationRepository notificationRepository;
-    @Autowired private NotificationDeliveryAttemptRepository notificationDeliveryAttemptRepository;
-    @Autowired private AuditLogRepository auditLogRepository;
-    @Autowired private SecurityEventRepository securityEventRepository;
-    @Autowired private SystemEventRepository systemEventRepository;
-    @Autowired private ServiceHealthEventRepository serviceHealthEventRepository;
-    @Autowired private OutboxEventRepository outboxEventRepository;
+    @Autowired
+    private DataSource dataSource;
+    @Autowired
+    private Environment environment;
+
+    @Autowired
+    private HistoricalCandleRepository historicalCandleRepository;
+    @Autowired
+    private FundingRateRecordRepository fundingRateRecordRepository;
+    @Autowired
+    private BacktestRunRepository backtestRunRepository;
+    @Autowired
+    private BacktestTradeRepository backtestTradeRepository;
+    @Autowired
+    private BacktestEquitySnapshotRepository backtestEquitySnapshotRepository;
+    @Autowired
+    private SignalRepository signalRepository;
+    @Autowired
+    private PortfolioTransactionRepository portfolioTransactionRepository;
+    @Autowired
+    private PortfolioSnapshotRepository portfolioSnapshotRepository;
+    @Autowired
+    private DailyPnlRepository dailyPnlRepository;
+    @Autowired
+    private PaperPositionRepository paperPositionRepository;
+    @Autowired
+    private PaperOrderRepository paperOrderRepository;
+    @Autowired
+    private PaperOrderFillRepository paperOrderFillRepository;
+    @Autowired
+    private PaperTransactionRepository paperTransactionRepository;
+    @Autowired
+    private PaperPortfolioSnapshotRepository paperPortfolioSnapshotRepository;
+    @Autowired
+    private PaperDailyPnlRepository paperDailyPnlRepository;
+    @Autowired
+    private OrderRepository orderRepository;
+    @Autowired
+    private OrderFillRepository orderFillRepository;
+    @Autowired
+    private PositionRepository positionRepository;
+    @Autowired
+    private PositionEventRepository positionEventRepository;
+    @Autowired
+    private TradeTransactionRepository tradeTransactionRepository;
+    @Autowired
+    private ExecutionEventRepository executionEventRepository;
+    @Autowired
+    private RealizedPnlRecordRepository realizedPnlRecordRepository;
+    @Autowired
+    private UnrealizedPnlSnapshotRepository unrealizedPnlSnapshotRepository;
+    @Autowired
+    private FeeRecordRepository feeRecordRepository;
+    @Autowired
+    private FundingRecordRepository fundingRecordRepository;
+    @Autowired
+    private RiskEventRepository riskEventRepository;
+    @Autowired
+    private MarginSnapshotRepository marginSnapshotRepository;
+    @Autowired
+    private ExposureSnapshotRepository exposureSnapshotRepository;
+    @Autowired
+    private LeverageHistoryRepository leverageHistoryRepository;
+    @Autowired
+    private NotificationRepository notificationRepository;
+    @Autowired
+    private NotificationDeliveryAttemptRepository notificationDeliveryAttemptRepository;
+    @Autowired
+    private AuditLogRepository auditLogRepository;
+    @Autowired
+    private SecurityEventRepository securityEventRepository;
+    @Autowired
+    private SystemEventRepository systemEventRepository;
+    @Autowired
+    private ServiceHealthEventRepository serviceHealthEventRepository;
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
 
     @Test
     void validatesTargetSchemaAndBootstrapAgainstAlgoforgeDev() throws Exception {
         assertEquals("validate", environment.getProperty("spring.jpa.hibernate.ddl-auto"));
         try (Connection connection = dataSource.getConnection()) {
-            assertEquals("algoforge_dev", connection.getCatalog());
+            assertNotEquals("algoforge_dev", connection.getCatalog());
+            assertEquals(DisposableSchemaValidationMySqlSupport.DISPOSABLE_DB, connection.getCatalog());
         }
     }
 
@@ -133,7 +181,7 @@ class PaginationReadOnlyTest {
         Instant now = Instant.now();
 
         assertTrue(historicalCandleRepository.findByInstrument_IdAndTimeframeOrderByOpenTimeUtcDescIdDesc(
-            -1L, StrategyTimeframe.M5, page
+                -1L, StrategyTimeframe.M5, page
         ).isEmpty());
         assertTrue(historicalCandleRepository.findSliceBeforeCursor(-1L, StrategyTimeframe.M5, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(historicalCandleRepository.findForwardSliceAfterOpenTime(-1L, -1L, StrategyTimeframe.M5, Instant.EPOCH, page).isEmpty());
@@ -142,7 +190,7 @@ class PaginationReadOnlyTest {
         assertTrue(fundingRateRecordRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
 
         var emptyRuns = backtestRunRepository.findByStrategyVersion_IdAndStatusOrderByCreatedAtUtcDescIdDesc(
-            -1L, BacktestStatus.COMPLETED, page
+                -1L, BacktestStatus.COMPLETED, page
         );
         assertEquals(0L, emptyRuns.getTotalElements());
         assertFalse(emptyRuns.hasNext());
@@ -155,22 +203,22 @@ class PaginationReadOnlyTest {
         assertTrue(signalRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
 
         assertTrue(portfolioTransactionRepository.findByPortfolio_IdAndSettlementCurrencyOrderByOccurredAtUtcDescIdDesc(
-            -1L, "USDT", page
+                -1L, "USDT", page
         ).isEmpty());
         assertTrue(portfolioTransactionRepository.findSliceBeforeCursor(-1L, "USDT", now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(portfolioTransactionRepository.findByPortfolio_IdAndCountsTowardTradingPnlAndIdGreaterThanOrderByIdAsc(
-            -1L, true, 0L, page
+                -1L, true, 0L, page
         ).isEmpty());
         assertTrue(portfolioSnapshotRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(dailyPnlRepository.findByPortfolio_IdAndPnlDateLessThanEqualOrderByPnlDateDescIdDesc(
-            -1L, LocalDate.now(), page
+                -1L, LocalDate.now(), page
         ).isEmpty());
 
         assertTrue(paperPositionRepository.findByStatusAndInstrument_IdAndPortfolio_IdOrderByIdAsc(
-            PositionStatus.OPEN, -1L, -1L, page
+                PositionStatus.OPEN, -1L, -1L, page
         ).isEmpty());
         assertTrue(paperOrderRepository.findByPaperTradingSession_IdAndStatusOrderByCreatedAtUtcDescIdDesc(
-            -1L, OrderStatus.FILLED, page
+                -1L, OrderStatus.FILLED, page
         ).isEmpty());
         assertTrue(paperOrderFillRepository.findByPaperOrder_IdOrderByFilledAtUtcAscIdAsc(-1L, page).isEmpty());
         assertTrue(paperTransactionRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
@@ -180,15 +228,15 @@ class PaginationReadOnlyTest {
         assertTrue(orderRepository.findByStatusOrderByCreatedAtUtcDescIdDesc(LiveOrderStatus.FILLED, page).isEmpty());
         assertTrue(orderFillRepository.findByOrder_IdOrderByFilledAtUtcAscIdAsc(-1L, page).isEmpty());
         assertTrue(positionRepository.findByPortfolio_IdAndStatusOrderByOpenedAtUtcDescIdDesc(
-            -1L, LivePositionStatus.OPEN, page
+                -1L, LivePositionStatus.OPEN, page
         ).isEmpty());
         assertTrue(positionEventRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(tradeTransactionRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(tradeTransactionRepository.findByPosition_IdAndTxCategoryOrderByOccurredAtUtcAscIdAsc(
-            -1L, TradeTransactionCategory.TRADING_FEE, page
+                -1L, TradeTransactionCategory.TRADING_FEE, page
         ).isEmpty());
         assertTrue(executionEventRepository.findSliceBySeverityBeforeCursor(
-            ExecutionEventSeverity.DANGER, now, Long.MAX_VALUE, page
+                ExecutionEventSeverity.DANGER, now, Long.MAX_VALUE, page
         ).isEmpty());
 
         assertTrue(realizedPnlRecordRepository.findSliceBeforeCursor(-1L, -1L, now, Long.MAX_VALUE, page).isEmpty());
@@ -196,7 +244,7 @@ class PaginationReadOnlyTest {
         assertTrue(feeRecordRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(fundingRecordRepository.findSliceBeforeCursor(-1L, -1L, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(riskEventRepository.findBySeverityAndResolvedAtUtcIsNullOrderByOccurredAtUtcDescIdDesc(
-            RiskEventSeverity.CRITICAL, page
+                RiskEventSeverity.CRITICAL, page
         ).isEmpty());
         assertTrue(riskEventRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(marginSnapshotRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
@@ -204,7 +252,7 @@ class PaginationReadOnlyTest {
         assertTrue(leverageHistoryRepository.findSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
 
         assertTrue(notificationRepository.findByUser_IdAndDeletedAtUtcIsNullAndIsReadAndCategoryOrderByCreatedAtUtcDescIdDesc(
-            -1L, false, NotificationCategory.CRITICAL, page
+                -1L, false, NotificationCategory.CRITICAL, page
         ).isEmpty());
         assertTrue(notificationRepository.findFeedSliceBeforeCursor(-1L, now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(notificationDeliveryAttemptRepository.findByUserSession_IdOrderByAttemptedAtUtcDescIdDesc(-1L, page).isEmpty());
@@ -214,7 +262,7 @@ class PaginationReadOnlyTest {
         assertTrue(serviceHealthEventRepository.findSliceByComponentBeforeCursor("mysql", now, Long.MAX_VALUE, page).isEmpty());
         assertTrue(outboxEventRepository.findByPublishStatusOrderByCreatedAtUtcAscIdAsc(OutboxPublishStatus.PENDING, page).isEmpty());
         assertTrue(outboxEventRepository.findNextSliceByPublishStatusAfterCursor(
-            OutboxPublishStatus.PENDING, Instant.EPOCH, 0L, page
+                OutboxPublishStatus.PENDING, Instant.EPOCH, 0L, page
         ).isEmpty());
     }
 }

@@ -34,10 +34,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * Runs read-only Hibernate schema validation (ddl-auto=validate) for all V2
- * Exchange & Instruments entities alongside existing V1 entities against algoforge_dev.
+ * Runs read-only Hibernate schema validation (ddl-auto=validate) for all V2 Exchange &amp;
+ * Instruments entities alongside V1-V13 against an isolated disposable MySQL instance.
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -48,6 +50,11 @@ import org.springframework.core.env.Environment;
     }
 )
 class ExchangeInstrumentsSchemaValidationTest {
+
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private Environment environment;
@@ -136,21 +143,22 @@ class ExchangeInstrumentsSchemaValidationTest {
 
     @Test
     void allNineV2RepositoriesLoadAndExecuteReadOnlyQueries() {
-        assertEquals(0L, exchangeRepository.count());
-        assertEquals(0L, instrumentRepository.count());
-        assertEquals(0L, marketDataSourceRepository.count());
-        assertEquals(0L, exchangeContractSpecRepository.count());
-        assertEquals(0L, instrumentMetadataRepository.count());
+        assertEquals(1L, exchangeRepository.count());
+        assertEquals(3L, instrumentRepository.count());
+        assertEquals(1L, marketDataSourceRepository.count());
+        assertEquals(3L, exchangeContractSpecRepository.count());
+        assertEquals(3L, instrumentMetadataRepository.count());
         assertEquals(0L, tradingFeeScheduleRepository.count());
         assertEquals(0L, fundingRateRecordRepository.count());
         assertEquals(0L, exchangeAccountRepository.count());
         assertEquals(0L, encryptedApiCredentialRepository.count());
 
-        assertTrue(exchangeRepository.findByExchangeCode("DELTA_INDIA").isEmpty());
-        assertTrue(instrumentRepository.findByIsSupportedTrueOrderBySymbolAsc().isEmpty());
-        assertTrue(marketDataSourceRepository.findByIsActiveTrueOrderByPriorityAsc().isEmpty());
-        assertTrue(exchangeContractSpecRepository.findByExchange_IdAndInstrument_IdAndEffectiveToUtcIsNull(1L, 1L).isEmpty());
-        assertTrue(instrumentMetadataRepository.findByInstrument_Id(1L).isEmpty());
+        assertTrue(exchangeRepository.findByExchangeCode("DELTA_INDIA").isPresent());
+        assertEquals(Boolean.FALSE, exchangeRepository.findByExchangeCode("DELTA_INDIA").orElseThrow().getIsActive());
+        assertEquals(3, instrumentRepository.findByIsSupportedTrueOrderBySymbolAsc().size());
+        assertEquals(1, marketDataSourceRepository.findByIsActiveTrueOrderByPriorityAsc().size());
+        assertTrue(exchangeContractSpecRepository.findByExchange_IdAndInstrument_IdAndEffectiveToUtcIsNull(999L, 999L).isEmpty());
+        assertTrue(instrumentMetadataRepository.findByInstrument_Id(999L).isEmpty());
         assertTrue(tradingFeeScheduleRepository.findByExchange_IdAndInstrument_IdIsNullAndEffectiveToUtcIsNull(1L).isEmpty());
         assertTrue(fundingRateRecordRepository.findByExchange_IdAndInstrument_IdAndFundingTimestampUtc(1L, 1L, Instant.EPOCH).isEmpty());
         assertTrue(exchangeAccountRepository.findByUser_IdAndConnectionStatus(1L, ExchangeConnectionStatus.DISCONNECTED).isEmpty());

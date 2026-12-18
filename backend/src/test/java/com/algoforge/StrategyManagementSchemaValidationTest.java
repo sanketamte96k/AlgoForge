@@ -33,11 +33,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * Runs live strictly read-only Hibernate schema validation (ddl-auto=validate) for V3 Strategy
- * Management entities alongside V1 and V2 against algoforge_dev. Write-based V11 immutability
- * trigger verification is isolated in {@link StrategyManagementTriggerIsolationTest}.
+ * Runs strictly read-only Hibernate schema validation (ddl-auto=validate) for V3 Strategy
+ * Management entities against an isolated disposable MySQL instance (V1-V13). Write-based
+ * V11 immutability trigger verification is isolated in {@link StrategyManagementTriggerIsolationTest}.
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -48,6 +50,11 @@ import org.springframework.core.env.Environment;
     }
 )
 class StrategyManagementSchemaValidationTest {
+
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private Environment environment;

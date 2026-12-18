@@ -8,5 +8,7 @@ public interface ValidationFailureRepository extends JpaRepository<ValidationFai
 
     List<ValidationFailureEntity> findByValidationRun_Id(Long validationRunId);
 
+    List<ValidationFailureEntity> findByValidationRun_IdOrderByIdAsc(Long validationRunId);
+
     List<ValidationFailureEntity> findByValidationCheck_Id(Long validationCheckId);
 }

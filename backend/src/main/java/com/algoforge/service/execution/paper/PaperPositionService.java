@@ -35,6 +35,8 @@ import com.algoforge.service.audit.SecurityAuditService;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.ApplyPaperFundingRequest;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.CaptureMarkToMarketRequest;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperPositionResponse;
+import com.algoforge.service.notification.NotificationService;
+import com.algoforge.service.notification.dto.NotificationDtos.CreateNotificationCommand;
 import com.algoforge.service.portfolio.PortfolioLedgerService;
 import com.algoforge.service.portfolio.dto.PortfolioDtos.PostPortfolioTransactionRequest;
 import java.math.BigDecimal;
@@ -70,6 +72,7 @@ public class PaperPositionService {
     private final FundingRecordRepository fundingRecordRepository;
     private final PortfolioLedgerService portfolioLedgerService;
     private final SecurityAuditService securityAuditService;
+    private final NotificationService notificationService;
     private final Clock utcClock;
     private final long maxMarketDataAgeSeconds;
 
@@ -83,6 +86,7 @@ public class PaperPositionService {
         FundingRecordRepository fundingRecordRepository,
         PortfolioLedgerService portfolioLedgerService,
         SecurityAuditService securityAuditService,
+        NotificationService notificationService,
         Clock utcClock,
         @Value("${algoforge.paper.max-market-data-age-seconds:60}") long maxMarketDataAgeSeconds
     ) {
@@ -95,6 +99,7 @@ public class PaperPositionService {
         this.fundingRecordRepository = fundingRecordRepository;
         this.portfolioLedgerService = portfolioLedgerService;
         this.securityAuditService = securityAuditService;
+        this.notificationService = notificationService;
         this.utcClock = utcClock;
         this.maxMarketDataAgeSeconds = maxMarketDataAgeSeconds;
     }
@@ -117,6 +122,46 @@ public class PaperPositionService {
         Collection<? extends GrantedAuthority> authorities,
         String sourceIp,
         String correlationId
+    ) {
+        return applyFillToPositionInternal(
+            order, fillQty, fillPrice, simulatedFee, slippageDollarVsReq,
+            fillIdempotencyKey, filledAtUtc, actorUserId, authorities, sourceIp, correlationId, false
+        );
+    }
+
+    @Transactional
+    public PositionFillOutcome applyEmergencyExitFillToPosition(
+        PaperOrderEntity order,
+        BigDecimal fillQty,
+        BigDecimal fillPrice,
+        BigDecimal simulatedFee,
+        BigDecimal slippageDollarVsReq,
+        String fillIdempotencyKey,
+        Instant filledAtUtc,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId
+    ) {
+        return applyFillToPositionInternal(
+            order, fillQty, fillPrice, simulatedFee, slippageDollarVsReq,
+            fillIdempotencyKey, filledAtUtc, actorUserId, authorities, sourceIp, correlationId, true
+        );
+    }
+
+    private PositionFillOutcome applyFillToPositionInternal(
+        PaperOrderEntity order,
+        BigDecimal fillQty,
+        BigDecimal fillPrice,
+        BigDecimal simulatedFee,
+        BigDecimal slippageDollarVsReq,
+        String fillIdempotencyKey,
+        Instant filledAtUtc,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId,
+        boolean emergencyPaperClose
     ) {
         PaperTradingSessionEntity session = order.getPaperTradingSession();
         PortfolioEntity portfolio = session.getPortfolio();
@@ -147,7 +192,7 @@ public class PaperPositionService {
             }
             return reduceOrClosePosition(
                 position, order, fillQty, fillPrice, simulatedFee, slippageDollarVsReq,
-                fillIdempotencyKey, filledAtUtc, actorUserId, authorities, sourceIp, correlationId
+                fillIdempotencyKey, filledAtUtc, actorUserId, authorities, sourceIp, correlationId, emergencyPaperClose
             );
         }
 
@@ -181,8 +226,8 @@ public class PaperPositionService {
             BigDecimal lockMargin = fillQty.multiply(fillPrice)
                 .divide(session.getLeverage(), 8, RoundingMode.HALF_UP);
             if (lockMargin.compareTo(BigDecimal.ZERO) > 0) {
-                portfolioLedgerService.postTransaction(
-                    portfolio.getExternalUuid(),
+                portfolioLedgerService.postTransactionForLockedPortfolio(
+                    portfolio,
                     new PostPortfolioTransactionRequest(
                         AccountScope.PAPER,
                         "ptran-mlock:" + fillIdempotencyKey,
@@ -228,8 +273,8 @@ public class PaperPositionService {
             BigDecimal lockMargin = fillQty.multiply(fillPrice)
                 .divide(position.getLeverage(), 8, RoundingMode.HALF_UP);
             if (lockMargin.compareTo(BigDecimal.ZERO) > 0) {
-                portfolioLedgerService.postTransaction(
-                    portfolio.getExternalUuid(),
+                portfolioLedgerService.postTransactionForLockedPortfolio(
+                    portfolio,
                     new PostPortfolioTransactionRequest(
                         AccountScope.PAPER,
                         "ptran-mlock:" + fillIdempotencyKey,
@@ -251,7 +296,7 @@ public class PaperPositionService {
         // Opposite-direction ENTRY (netting / reducing existing position)
         return reduceOrClosePosition(
             position, order, fillQty, fillPrice, simulatedFee, slippageDollarVsReq,
-            fillIdempotencyKey, filledAtUtc, actorUserId, authorities, sourceIp, correlationId
+            fillIdempotencyKey, filledAtUtc, actorUserId, authorities, sourceIp, correlationId, emergencyPaperClose
         );
     }
 
@@ -267,7 +312,8 @@ public class PaperPositionService {
         Long actorUserId,
         Collection<? extends GrantedAuthority> authorities,
         String sourceIp,
-        String correlationId
+        String correlationId,
+        boolean emergencyPaperClose
     ) {
         if (fillQty.compareTo(position.getQuantity()) > 0) {
             throw new BusinessRuleViolationException(
@@ -325,41 +371,51 @@ public class PaperPositionService {
         BigDecimal proportionalRelease = noOpenPositionsLeft ? currentLocked : positionMarginSlice;
 
         if (proportionalRelease.compareTo(BigDecimal.ZERO) > 0) {
-            portfolioLedgerService.postTransaction(
-                portfolio.getExternalUuid(),
-                new PostPortfolioTransactionRequest(
-                    AccountScope.PAPER,
-                    "ptran-mrel:" + fillIdempotencyKey,
-                    PortfolioTransactionEntryType.MARGIN_RELEASE,
-                    currency,
-                    PaperTradingSupport.ZERO_8,
-                    proportionalRelease.negate(),
-                    null,
-                    "PAPER_POSITION",
-                    position.getId(),
-                    filledAtUtc
-                ),
-                actorUserId, authorities, sourceIp, correlationId
-            );
-        }
-
-        // Post REALIZED_GROSS_PNL to portfolio ledger + paper ledger + realized_pnl_records
-        portfolioLedgerService.postTransaction(
-            portfolio.getExternalUuid(),
-            new PostPortfolioTransactionRequest(
+            PostPortfolioTransactionRequest marginReleaseReq = new PostPortfolioTransactionRequest(
                 AccountScope.PAPER,
-                "ptran-rgp:" + fillIdempotencyKey,
-                PortfolioTransactionEntryType.REALIZED_GROSS_PNL,
+                "ptran-mrel:" + fillIdempotencyKey,
+                PortfolioTransactionEntryType.MARGIN_RELEASE,
                 currency,
-                realizedGrossDelta,
                 PaperTradingSupport.ZERO_8,
+                proportionalRelease.negate(),
                 null,
                 "PAPER_POSITION",
                 position.getId(),
                 filledAtUtc
-            ),
-            actorUserId, authorities, sourceIp, correlationId
+            );
+            if (emergencyPaperClose) {
+                portfolioLedgerService.postPaperEmergencySettlementTransactionForLockedPortfolio(
+                    portfolio, marginReleaseReq, actorUserId, authorities, sourceIp, correlationId
+                );
+            } else {
+                portfolioLedgerService.postTransactionForLockedPortfolio(
+                    portfolio, marginReleaseReq, actorUserId, authorities, sourceIp, correlationId
+                );
+            }
+        }
+
+        // Post REALIZED_GROSS_PNL to portfolio ledger + paper ledger + realized_pnl_records
+        PostPortfolioTransactionRequest realizedReq = new PostPortfolioTransactionRequest(
+            AccountScope.PAPER,
+            "ptran-rgp:" + fillIdempotencyKey,
+            PortfolioTransactionEntryType.REALIZED_GROSS_PNL,
+            currency,
+            realizedGrossDelta,
+            PaperTradingSupport.ZERO_8,
+            null,
+            "PAPER_POSITION",
+            position.getId(),
+            filledAtUtc
         );
+        if (emergencyPaperClose) {
+            portfolioLedgerService.postPaperEmergencySettlementTransactionForLockedPortfolio(
+                portfolio, realizedReq, actorUserId, authorities, sourceIp, correlationId
+            );
+        } else {
+            portfolioLedgerService.postTransactionForLockedPortfolio(
+                portfolio, realizedReq, actorUserId, authorities, sourceIp, correlationId
+            );
+        }
 
         PaperTransactionEntity ptx = new PaperTransactionEntity();
         ptx.setExternalUuid(UuidV7Generator.generate());
@@ -401,6 +457,34 @@ public class PaperPositionService {
             filledAtUtc
         );
 
+        if (position.getStatus() == PositionStatus.CLOSED) {
+            notificationService.createNotification(new CreateNotificationCommand(
+                portfolio.getUser().getId(),
+                "PAPER_POSITION_CLOSED",
+                null,
+                "PAPER",
+                null,
+                null,
+                null,
+                Map.of(
+                    "portfolioUuid", portfolio.getExternalUuid().toString(),
+                    "positionUuid", position.getExternalUuid().toString(),
+                    "sessionUuid", order.getPaperTradingSession().getExternalUuid().toString(),
+                    "orderUuid", order.getExternalUuid().toString(),
+                    "symbol", position.getInstrument().getSymbol(),
+                    "direction", position.getDirection().name(),
+                    "netPnlCumulative", position.getNetPnlCumulative().toPlainString()
+                ),
+                "paper-pos-closed:" + position.getExternalUuid(),
+                correlationId,
+                null,
+                null,
+                order.getPaperTradingSession().getExternalUuid(),
+                order.getExternalUuid(),
+                null
+            ));
+        }
+
         return new PositionFillOutcome(position, realizedGrossDelta);
     }
 
@@ -414,9 +498,12 @@ public class PaperPositionService {
         String correlationId
     ) {
         UUID posUuid = MappingSupport.parseUuid(request.positionUuid(), "positionUuid");
+        Long portfolioId = paperPositionRepository.findPortfolioIdByExternalUuid(posUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper position was not found."));
+        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
         PaperPositionEntity position = paperPositionRepository.findByExternalUuidForUpdate(posUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper position was not found."));
-        PortfolioEntity portfolio = position.getPortfolio();
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may settle paper funding.");
 
         if (position.getStatus() != PositionStatus.OPEN) {
@@ -445,8 +532,8 @@ public class PaperPositionService {
         Instant settledAt = MappingSupport.preserveUtc(request.settledAtUtc());
         String corrId = PaperTradingSupport.resolveCorrelationId(correlationId);
 
-        portfolioLedgerService.postTransaction(
-            portfolio.getExternalUuid(),
+        portfolioLedgerService.postTransactionForLockedPortfolio(
+            portfolio,
             new PostPortfolioTransactionRequest(
                 AccountScope.PAPER,
                 "ptran-fund:" + cleanKey,
@@ -523,6 +610,10 @@ public class PaperPositionService {
         PaperTradingSupport.validateMarketObservation(request.marketObservation(), nowUtc, maxMarketDataAgeSeconds, null);
 
         UUID posUuid = MappingSupport.parseUuid(request.positionUuid(), "positionUuid");
+        Long portfolioId = paperPositionRepository.findPortfolioIdByExternalUuid(posUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper position was not found."));
+        portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
         PaperPositionEntity position = paperPositionRepository.findByExternalUuidForUpdate(posUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper position was not found."));
         PaperTradingSupport.enforcePortfolioOwner(position.getPortfolio(), actorUserId, "Only the owner may mark paper positions.");

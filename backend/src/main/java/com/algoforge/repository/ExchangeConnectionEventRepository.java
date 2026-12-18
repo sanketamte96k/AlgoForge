@@ -1,8 +1,11 @@
 package com.algoforge.repository;
 
 import com.algoforge.entity.ExchangeConnectionEventEntity;
+import com.algoforge.enums.ExchangeChannelConnectionState;
+import com.algoforge.enums.ExchangeChannelType;
 import java.time.Instant;
 import java.util.List;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -50,6 +53,27 @@ public interface ExchangeConnectionEventRepository extends JpaRepository<Exchang
 
     Slice<ExchangeConnectionEventEntity> findByExchangeAccount_IdOrderByOccurredAtUtcDescIdDesc(
         Long exchangeAccountId,
+        Pageable pageable
+    );
+
+    @Query("""
+        SELECT ece
+          FROM ExchangeConnectionEventEntity ece
+         WHERE (:exchangeId IS NULL OR ece.exchange.id = :exchangeId)
+           AND (:exchangeAccountId IS NULL OR ece.exchangeAccount.id = :exchangeAccountId)
+           AND (:channelType IS NULL OR ece.channelType = :channelType)
+           AND (:connectionState IS NULL OR ece.connectionState = :connectionState)
+           AND (:fromUtc IS NULL OR ece.occurredAtUtc >= :fromUtc)
+           AND (:toUtc IS NULL OR ece.occurredAtUtc <= :toUtc)
+         ORDER BY ece.occurredAtUtc DESC, ece.id DESC
+        """)
+    Page<ExchangeConnectionEventEntity> findFilteredConnectionEvents(
+        @Param("exchangeId") Long exchangeId,
+        @Param("exchangeAccountId") Long exchangeAccountId,
+        @Param("channelType") ExchangeChannelType channelType,
+        @Param("connectionState") ExchangeChannelConnectionState connectionState,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc,
         Pageable pageable
     );
 }

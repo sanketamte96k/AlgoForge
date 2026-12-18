@@ -8,6 +8,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface ValidationCheckRepository extends JpaRepository<ValidationCheckEntity, Long> {
 
+    List<ValidationCheckEntity> findByValidationRun_IdOrderByIdAsc(Long validationRunId);
+
     Optional<ValidationCheckEntity> findByValidationRun_IdAndCheckCode(Long validationRunId, String checkCode);
 
     List<ValidationCheckEntity> findByValidationRun_IdAndCheckOutcome(

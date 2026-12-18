@@ -3,6 +3,7 @@ package com.algoforge.service.execution.paper;
 import com.algoforge.common.exception.BusinessRuleViolationException;
 import com.algoforge.common.exception.UnauthorizedOperationException;
 import com.algoforge.common.mapping.MappingSupport;
+import com.algoforge.entity.ExchangeContractSpecEntity;
 import com.algoforge.entity.InstrumentEntity;
 import com.algoforge.entity.PaperOrderEntity;
 import com.algoforge.entity.PaperOrderFillEntity;
@@ -12,6 +13,10 @@ import com.algoforge.entity.PortfolioEntity;
 import com.algoforge.entity.StrategyVersionEntity;
 import com.algoforge.enums.OrderStatus;
 import com.algoforge.enums.StrategyLifecycleState;
+import com.algoforge.service.identity.RbacConstants;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperOrderFillResponse;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperOrderResponse;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperPositionResponse;
@@ -70,21 +75,45 @@ final class PaperTradingSupport {
     private PaperTradingSupport() {
     }
 
+    private static final Set<String> APPROVED_PAPER_SYMBOLS = Set.of(
+        "BTC", "BTCUSD",
+        "ETH", "ETHUSD",
+        "PAXG", "PAXGUSD"
+    );
+
+    private static final Set<String> APPROVED_EXCHANGE_CONTRACT_SYMBOLS = Set.of(
+        "BTCUSD", "ETHUSD", "PAXGUSD"
+    );
+
     static boolean isSupportedPaperAsset(InstrumentEntity instrument) {
         if (instrument == null || !Boolean.TRUE.equals(instrument.getIsSupported()) || instrument.getSymbol() == null) {
             return false;
         }
         String sym = instrument.getSymbol().trim().toUpperCase(Locale.ROOT);
-        return sym.equals("BTC") || sym.startsWith("BTC")
-            || sym.equals("ETH") || sym.startsWith("ETH")
-            || sym.equals("PAXG") || sym.startsWith("PAXG");
+        return APPROVED_PAPER_SYMBOLS.contains(sym);
     }
 
     static void enforcePaperInstrument(InstrumentEntity instrument) {
         if (!isSupportedPaperAsset(instrument)) {
             throw new BusinessRuleViolationException(
                 "UNSUPPORTED_PAPER_INSTRUMENT",
-                "Paper trading supports only enabled BTC, ETH, or PAXG instruments."
+                "Paper trading supports only enabled BTCUSD, ETHUSD, or PAXGUSD (BTC/ETH/PAXG) instruments."
+            );
+        }
+    }
+
+    static void enforcePaperContractSpec(ExchangeContractSpecEntity contractSpec) {
+        if (contractSpec == null || contractSpec.getExchangeSymbol() == null) {
+            throw new BusinessRuleViolationException(
+                "UNSUPPORTED_PAPER_INSTRUMENT",
+                "Exchange contract specification symbol is required for paper trading."
+            );
+        }
+        String sym = contractSpec.getExchangeSymbol().trim().toUpperCase(Locale.ROOT);
+        if (!APPROVED_EXCHANGE_CONTRACT_SYMBOLS.contains(sym)) {
+            throw new BusinessRuleViolationException(
+                "UNSUPPORTED_PAPER_INSTRUMENT",
+                "Paper trading contract symbol must be BTCUSD, ETHUSD, or PAXGUSD (actual=" + contractSpec.getExchangeSymbol() + ")."
             );
         }
     }
@@ -118,15 +147,79 @@ final class PaperTradingSupport {
     }
 
     static void enforcePortfolioOwner(PortfolioEntity portfolio, Long actorUserId, String message) {
-        if (!portfolio.getUser().getId().equals(actorUserId)) {
+        Authentication auth = requireAuthenticatedNonAnonymousContext(message);
+        Long authUserId = extractAuthenticatedUserId(auth);
+        if (authUserId != null && !authUserId.equals(actorUserId)) {
+            throw new UnauthorizedOperationException("PAPER_ACTOR_MISMATCH", message);
+        }
+        if (actorUserId == null || !portfolio.getUser().getId().equals(actorUserId)) {
             throw new UnauthorizedOperationException("PAPER_PORTFOLIO_OWNERSHIP_REQUIRED", message);
         }
     }
 
     static void enforcePortfolioReadable(PortfolioEntity portfolio, Long actorUserId, boolean canAuditRead, String message) {
-        if (!canAuditRead && !portfolio.getUser().getId().equals(actorUserId)) {
+        Authentication auth = requireAuthenticatedNonAnonymousContext(message);
+        Long authUserId = extractAuthenticatedUserId(auth);
+        boolean effectiveAuditRead = resolveEffectiveAuditRead(canAuditRead);
+        if (authUserId != null && !effectiveAuditRead && !authUserId.equals(actorUserId)) {
             throw new UnauthorizedOperationException("PAPER_ACCESS_DENIED", message);
         }
+        if (!effectiveAuditRead && (actorUserId == null || !portfolio.getUser().getId().equals(actorUserId))) {
+            throw new UnauthorizedOperationException("PAPER_ACCESS_DENIED", message);
+        }
+    }
+
+    static Long resolveAuthenticatedUserId() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (!isNonAnonymousAuthenticatedWithAuthorities(auth)) {
+            return null;
+        }
+        return extractAuthenticatedUserId(auth);
+    }
+
+    private static Authentication requireAuthenticatedNonAnonymousContext(String message) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (!isNonAnonymousAuthenticatedWithAuthorities(auth)) {
+            throw new UnauthorizedOperationException(
+                "UNAUTHENTICATED",
+                message != null ? message : "Authenticated non-anonymous security context with authorities is required."
+            );
+        }
+        return auth;
+    }
+
+    private static boolean isNonAnonymousAuthenticatedWithAuthorities(Authentication auth) {
+        if (auth == null || !auth.isAuthenticated() || auth instanceof AnonymousAuthenticationToken) {
+            return false;
+        }
+        if (auth.getAuthorities() == null || auth.getAuthorities().isEmpty()) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+            .noneMatch(a -> "ROLE_ANONYMOUS".equals(a.getAuthority()));
+    }
+
+    private static Long extractAuthenticatedUserId(Authentication auth) {
+        Object principal = auth.getPrincipal();
+        if (principal instanceof com.algoforge.service.identity.AuthenticatedUserPrincipal p) {
+            return p.userId();
+        }
+        if (principal instanceof Long id) {
+            return id;
+        }
+        return null;
+    }
+
+    static boolean resolveEffectiveAuditRead(boolean requestedCanAuditRead) {
+        if (!requestedCanAuditRead) {
+            return false;
+        }
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (!isNonAnonymousAuthenticatedWithAuthorities(auth)) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+            .anyMatch(a -> RbacConstants.PERM_AUDIT_READ.equals(a.getAuthority()));
     }
 
     static void validateMarketObservation(

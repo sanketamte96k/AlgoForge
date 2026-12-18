@@ -51,6 +51,14 @@ public class NotificationEntity {
     private OrderEntity order;
 
     @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "paper_trading_session_id", updatable = false)
+    private PaperTradingSessionEntity paperTradingSession;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "paper_order_id", updatable = false)
+    private PaperOrderEntity paperOrder;
+
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "risk_event_id", updatable = false)
     private RiskEventEntity riskEvent;
 
@@ -82,6 +90,9 @@ public class NotificationEntity {
 
     @Column(name = "correlation_id", updatable = false, length = 64)
     private String correlationId;
+
+    @Column(name = "idempotency_key", updatable = false, length = 128)
+    private String idempotencyKey;
 
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     private Instant createdAtUtc;
@@ -141,6 +152,22 @@ public class NotificationEntity {
 
     public void setOrder(OrderEntity order) {
         this.order = order;
+    }
+
+    public PaperTradingSessionEntity getPaperTradingSession() {
+        return paperTradingSession;
+    }
+
+    public void setPaperTradingSession(PaperTradingSessionEntity paperTradingSession) {
+        this.paperTradingSession = paperTradingSession;
+    }
+
+    public PaperOrderEntity getPaperOrder() {
+        return paperOrder;
+    }
+
+    public void setPaperOrder(PaperOrderEntity paperOrder) {
+        this.paperOrder = paperOrder;
     }
 
     public RiskEventEntity getRiskEvent() {
@@ -221,6 +248,14 @@ public class NotificationEntity {
 
     public void setCorrelationId(String correlationId) {
         this.correlationId = correlationId;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public void setIdempotencyKey(String idempotencyKey) {
+        this.idempotencyKey = idempotencyKey;
     }
 
     public Instant getCreatedAtUtc() {

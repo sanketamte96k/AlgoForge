@@ -1,540 +1,843 @@
 import {
   Activity,
   Briefcase,
-  DollarSign,
-  Info,
-  Layers,
-  PlaySquare,
+  Pause,
+  Play,
+  RefreshCw,
+  Square,
   TrendingUp,
   Wallet,
 } from 'lucide-react'
-import { lazy, Suspense, useMemo, useState } from 'react'
-import { LoadingFallback } from '../components/LoadingFallback'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChartCard } from '../components/ChartCard'
+import { DataStateBanner } from '../components/DataStateBanner'
+import { classifyApiError, type DataViewState } from '../utils/apiErrors'
 import { MetricCard } from '../components/MetricCard'
 import { PageHeader } from '../components/PageHeader'
+import { PaperOperationsPanels } from '../components/PaperOperationsPanels'
 import { StatusIndicator } from '../components/StatusIndicator'
-import { OpenPaperPositionsTable } from '../components/paper/OpenPaperPositionsTable'
-import { PaperConfigAndControls } from '../components/paper/PaperConfigAndControls'
-import { PaperOrdersLogPanel } from '../components/paper/PaperOrdersLogPanel'
-import { PaperPortfolioAndSafety } from '../components/paper/PaperPortfolioAndSafety'
-
-const PaperPerformanceAnalytics = lazy(() =>
-  import('../components/paper/PaperPerformanceAnalytics').then((m) => ({
-    default: m.PaperPerformanceAnalytics,
-  })),
-)
-const PaperActivityLogPanel = lazy(() =>
-  import('../components/paper/PaperActivityLogPanel').then((m) => ({
-    default: m.PaperActivityLogPanel,
-  })),
-)
-import {
-  INITIAL_PAPER_ACTIVITY,
-  INITIAL_PAPER_CONFIG,
-  INITIAL_PAPER_DEPLOYMENTS,
-  INITIAL_PAPER_ORDERS,
-  INITIAL_PAPER_POSITIONS,
-} from '../services/mockPaperTradingData'
+import { useDemoAuth } from '../context/demoAuth'
+import { paperTradingApi } from '../services/paperTradingApi'
+import { portfolioApi, STANDARD_PAPER_INITIAL_CAPITAL_INR } from '../services/portfolioApi'
+import { riskApi } from '../services/riskApi'
+import { strategyApi } from '../services/strategyApi'
 import type {
-  PaperActivityCategory,
-  PaperActivityEvent,
-  PaperConfig,
-  PaperOrderRecord,
-  PaperPosition,
-  PaperStrategyDeployment,
-} from '../types/paperTrading'
-import { formatCurrency } from '../utils/formatters'
+  PaperOperationsOverviewResponse,
+  PaperOrderResponse,
+  PaperPositionResponse,
+  PaperReconciliationReportResponse,
+  PaperReportType,
+  PaperTradingMetricsResponse,
+  PaperTradingSessionResponse,
+  PortfolioBalanceSummaryResponse,
+  PortfolioResponse,
+  PortfolioTransactionResponse,
+  RiskConfigurationResponse,
+  StrategyResponse,
+  StrategyVersionResponse,
+} from '../types/backendDomain'
+import {
+  formatCurrencyAmount,
+  formatDecimalQuantity,
+  formatNotificationTimestampIst,
+  isDecimalNegative,
+  isDecimalPositive,
+  sumDecimalValues,
+} from '../utils/formatters'
 
-type PaperTab = 'positions_orders' | 'analytics' | 'activity'
-
-function nowStamp(): string {
-  return new Date().toISOString().replace('T', ' ').slice(0, 16)
-}
-
-function nowFullStamp(): string {
-  return new Date().toISOString().replace('T', ' ').slice(0, 19)
-}
+type PaperTab = 'positions_orders' | 'sessions' | 'operations' | 'reconciliation' | 'evidence_alerts'
 
 export function PaperTradingPage() {
-  const [config, setConfig] = useState<PaperConfig>(INITIAL_PAPER_CONFIG)
-  const [deployments, setDeployments] = useState<PaperStrategyDeployment[]>(
-    INITIAL_PAPER_DEPLOYMENTS,
-  )
-  const [positions, setPositions] = useState<PaperPosition[]>(
-    INITIAL_PAPER_POSITIONS,
-  )
-  const [orders, setOrders] = useState<PaperOrderRecord[]>(INITIAL_PAPER_ORDERS)
-  const [activity, setActivity] = useState<PaperActivityEvent[]>(
-    INITIAL_PAPER_ACTIVITY,
-  )
-  const [staleMarketWarning, setStaleMarketWarning] = useState(true)
-  const [emergencyStopped, setEmergencyStopped] = useState(false)
+  const { hasBackendSession, hasPermission } = useDemoAuth()
+  const canRead = hasBackendSession && hasPermission('PORTFOLIO_READ')
+  const canExecutePaper = hasBackendSession && hasPermission('PAPER_TRADE_EXECUTE')
+  const canManageSession = hasBackendSession && hasPermission('STRATEGY_DEPLOY_PAPER')
+  const canEmergencyClose =
+    hasBackendSession &&
+    (hasPermission('KILL_SWITCH_TRIGGER') || hasPermission('PAPER_TRADE_EXECUTE'))
+  const canGenerateReport =
+    hasBackendSession && (hasPermission('PAPER_TRADE_EXECUTE') || hasPermission('AUDIT_READ'))
+
   const [activeTab, setActiveTab] = useState<PaperTab>('positions_orders')
+  const [viewState, setViewState] = useState<DataViewState>('loading')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [isInitializing, setIsInitializing] = useState(false)
+  const [showStartSessionForm, setShowStartSessionForm] = useState(false)
+  const [loadingSessionPrereqs, setLoadingSessionPrereqs] = useState(false)
+  const [eligibleVersions, setEligibleVersions] = useState<
+    Array<{ strategy: StrategyResponse; version: StrategyVersionResponse }>
+  >([])
+  const [activePaperRiskConfig, setActivePaperRiskConfig] =
+    useState<RiskConfigurationResponse | null>(null)
+  const [selectedVersionUuid, setSelectedVersionUuid] = useState('')
+  const [sessionLeverage, setSessionLeverage] = useState('2.0000')
+  const [sessionRiskPct, setSessionRiskPct] = useState('0.5000')
+  const [isStartingSession, setIsStartingSession] = useState(false)
 
-  const pushActivity = (
-    category: PaperActivityCategory,
-    severity: PaperActivityEvent['severity'],
-    strategyName: string,
-    message: string,
-  ) => {
-    setActivity((prev) => [
-      {
-        id: `pact-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        timestamp: nowStamp(),
-        category,
-        severity,
-        strategyName,
-        message,
-      },
-      ...prev,
-    ])
-  }
+  const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
+  const [balance, setBalance] = useState<PortfolioBalanceSummaryResponse | null>(null)
+  const [transactions, setTransactions] = useState<PortfolioTransactionResponse[]>([])
+  const [sessions, setSessions] = useState<PaperTradingSessionResponse[]>([])
+  const [orders, setOrders] = useState<PaperOrderResponse[]>([])
+  const [positions, setPositions] = useState<PaperPositionResponse[]>([])
+  const [metrics, setMetrics] = useState<PaperTradingMetricsResponse | null>(null)
+  const [reconciliation, setReconciliation] =
+    useState<PaperReconciliationReportResponse | null>(null)
+  const [opsOverview, setOpsOverview] =
+    useState<PaperOperationsOverviewResponse | null>(null)
+  const [isBusyOpsAction, setIsBusyOpsAction] = useState(false)
 
-  const portfolioStats = useMemo(() => {
-    const initialCapital = config.virtualStartingCapital
-    const realizedPnl = deployments.reduce(
-      (sum, dep) => sum + dep.realizedNetPnl,
-      0,
-    )
-    const unrealizedPnl = positions.reduce((sum, pos) => sum + pos.netPnl, 0)
-    const usedMargin = positions.reduce(
-      (sum, pos) => sum + pos.usedMarginUsd,
-      0,
-    )
-    const netPortfolioPnl = realizedPnl + unrealizedPnl
-    const virtualEquity = initialCapital + netPortfolioPnl
-    const availableBalance = Math.max(0, virtualEquity - usedMargin)
-    const todayNetPnl = Number((952.6 + unrealizedPnl * 0.5).toFixed(2))
-    const activeStrategies = deployments.filter(
-      (d) => d.state === 'Running',
-    ).length
-    const totalTrades = deployments.reduce((sum, d) => sum + d.tradesCount, 0)
+  const requestSeqRef = useRef(0)
 
-    const btcUsd = positions
-      .filter((p) => p.instrument === 'BTC')
-      .reduce((s, p) => s + p.usedMarginUsd, 0)
-    const ethUsd = positions
-      .filter((p) => p.instrument === 'ETH')
-      .reduce((s, p) => s + p.usedMarginUsd, 0)
-    const paxgUsd = positions
-      .filter((p) => p.instrument === 'PAXG')
-      .reduce((s, p) => s + p.usedMarginUsd, 0)
-    const totalAllocUsd = btcUsd + ethUsd + paxgUsd
-
-    const allocation =
-      totalAllocUsd > 0
-        ? [
-            {
-              asset: 'BTC' as const,
-              usd: btcUsd,
-              pct: Math.round((btcUsd / totalAllocUsd) * 100),
-              color: '#9fe870',
-            },
-            {
-              asset: 'ETH' as const,
-              usd: ethUsd,
-              pct: Math.round((ethUsd / totalAllocUsd) * 100),
-              color: '#60a5fa',
-            },
-            {
-              asset: 'PAXG' as const,
-              usd: paxgUsd,
-              pct: Math.max(
-                0,
-                100 -
-                  Math.round((btcUsd / totalAllocUsd) * 100) -
-                  Math.round((ethUsd / totalAllocUsd) * 100),
-              ),
-              color: '#eab308',
-            },
-          ]
-        : [
-            { asset: 'BTC' as const, usd: 0, pct: 0, color: '#9fe870' },
-            { asset: 'ETH' as const, usd: 0, pct: 0, color: '#60a5fa' },
-            { asset: 'PAXG' as const, usd: 0, pct: 0, color: '#eab308' },
-          ]
-
-    return {
-      initialCapital,
-      virtualEquity,
-      availableBalance,
-      usedMargin,
-      realizedPnl,
-      unrealizedPnl,
-      netPortfolioPnl,
-      todayNetPnl,
-      activeStrategies,
-      totalTrades,
-      allocation,
-    }
-  }, [config.virtualStartingCapital, deployments, positions])
-
-  const handleStartPaperStrategy = () => {
-    if (config.validationResult !== 'PASS' || emergencyStopped) return
-
-    const newDep: PaperStrategyDeployment = {
-      id: `pdep-${Date.now()}`,
-      strategyId: config.strategyId,
-      strategyName: config.strategyName,
-      immutableVersion: config.immutableVersion,
-      versionHash: config.versionHash,
-      instrument: config.instrument,
-      direction: config.direction,
-      timeframe: config.timeframe,
-      riskProfile: config.riskProfile,
-      leverage: config.leverage,
-      riskPerTradePct: config.riskPerTradePct,
-      maxDailyLossPct: config.maxDailyLossPct,
-      maxDrawdownPct: config.maxDrawdownPct,
-      state: 'Running',
-      startedAt: nowStamp(),
-      realizedNetPnl: 0,
-      winRatePct: 0,
-      profitFactor: 1.0,
-      tradesCount: 0,
-    }
-
-    setDeployments((prev) => [newDep, ...prev])
-    pushActivity(
-      'Strategy activation',
-      'success',
-      config.strategyName,
-      `Activated PASS-validated snapshot ${config.immutableVersion} on ${config.instrument}-PERP (${config.timeframe}) in Paper Trading UI.`,
-    )
-  }
-
-  const handlePauseDeployment = (id: string) => {
-    const target = deployments.find((d) => d.id === id)
-    if (!target) return
-    setDeployments((prev) =>
-      prev.map((d) => (d.id === id ? { ...d, state: 'Paused' } : d)),
-    )
-    pushActivity(
-      'Strategy pause/resume',
-      'warning',
-      target.strategyName,
-      `Strategy paused in Paper Trading UI (${target.immutableVersion}).`,
-    )
-  }
-
-  const handleResumeDeployment = (id: string) => {
-    if (emergencyStopped) return
-    const target = deployments.find((d) => d.id === id)
-    if (!target) return
-    setDeployments((prev) =>
-      prev.map((d) => (d.id === id ? { ...d, state: 'Running' } : d)),
-    )
-    pushActivity(
-      'Strategy pause/resume',
-      'info',
-      target.strategyName,
-      `Strategy resumed in Paper Trading UI (${target.immutableVersion}).`,
-    )
-  }
-
-  const handleStopDeployment = (id: string) => {
-    const target = deployments.find((d) => d.id === id)
-    if (!target) return
-    setDeployments((prev) =>
-      prev.map((d) => (d.id === id ? { ...d, state: 'Stopped' } : d)),
-    )
-    pushActivity(
-      'Strategy termination',
-      'danger',
-      target.strategyName,
-      `Strategy stopped in Paper Trading simulation (${target.immutableVersion}).`,
-    )
-  }
-
-  const handleAdjustStop = (positionId: string, newStop: number) => {
-    const target = positions.find((p) => p.id === positionId)
-    if (!target) return
-    setPositions((prev) =>
-      prev.map((p) =>
-        p.id === positionId ? { ...p, protectiveStop: newStop } : p,
-      ),
-    )
-    pushActivity(
-      'Protective stop updates',
-      'info',
-      target.strategyName,
-      `Simulated protective stop for ${target.pair} updated to ${formatCurrency(newStop)}.`,
-    )
-  }
-
-  const handleManualExit = (positionId: string) => {
-    const target = positions.find((p) => p.id === positionId)
-    if (!target) return
-
-    setPositions((prev) => prev.filter((p) => p.id !== positionId))
-    setDeployments((prev) => {
-      const targetDep =
-        prev.find(
-          (dep) =>
-            dep.strategyId === target.strategyId && dep.state === 'Running',
-        ) ?? prev.find((dep) => dep.strategyId === target.strategyId)
-      if (!targetDep) return prev
-      return prev.map((dep) =>
-        dep.id === targetDep.id
-          ? {
-              ...dep,
-              realizedNetPnl: Number(
-                (dep.realizedNetPnl + target.netPnl).toFixed(2),
-              ),
-              tradesCount: dep.tradesCount + 1,
-            }
-          : dep,
+  const loadPaperWorkspace = useCallback(async () => {
+    if (!hasBackendSession) {
+      setViewState('unauthenticated')
+      setErrorMessage(
+        'Sign in with a backend account to load your persisted Paper Trading portfolio, sessions, positions, and orders.',
       )
-    })
-
-    const exitOrder: PaperOrderRecord = {
-      id: `pord-${Date.now()}`,
-      strategyName: target.strategyName,
-      instrument: target.instrument,
-      pair: target.pair,
-      orderKind: 'Exit',
-      side: target.direction,
-      quantityLabel: `${target.quantity} ${target.quantityUnit}`,
-      status: 'Filled',
-      stateTransition: 'Manual Exit → Filled (Sim)',
-      executionTime: nowFullStamp(),
-      simulatedFillPrice: target.currentSimulatedPrice,
-      feesUsd: target.feesAndFundingUsd,
-      slippageUsd: 3.2,
-      note: `Manual simulated exit confirmed by user (Net P&L ${formatCurrency(target.netPnl, true)}).`,
+      return
+    }
+    if (!canRead) {
+      setViewState('unauthorized')
+      setErrorMessage('Missing PORTFOLIO_READ permission required for Paper Trading.')
+      return
     }
 
-    setOrders((prev) => [exitOrder, ...prev])
-    pushActivity(
-      'Manual exits',
-      target.netPnl >= 0 ? 'success' : 'warning',
-      target.strategyName,
-      `Manually exited simulated ${target.pair} ${target.direction} position @ ${formatCurrency(target.currentSimulatedPrice)} (Net ${formatCurrency(target.netPnl, true)}).`,
-    )
+    const seq = ++requestSeqRef.current
+    setViewState('loading')
+    setActionError(null)
+
+    try {
+      const portfolioPage = await portfolioApi.listPortfolios({
+        scope: 'PAPER',
+        page: 0,
+        size: 10,
+      })
+      if (seq !== requestSeqRef.current) return
+
+      const activePortfolio =
+        portfolioPage.items.find((p) => p.active) ?? portfolioPage.items[0] ?? null
+      setPortfolio(activePortfolio)
+
+      if (!activePortfolio) {
+        setBalance(null)
+        setTransactions([])
+        setSessions([])
+        setOrders([])
+        setPositions([])
+        setMetrics(null)
+        setReconciliation(null)
+        setOpsOverview(null)
+        setViewState('empty')
+        setErrorMessage(
+          'No PAPER portfolio has been initialized on the backend yet. Initialize virtual INR 10,000.00 paper capital to begin.',
+        )
+        return
+      }
+
+      const [bal, txPage, sessPage, orderPage, posPage, met, recon, overview] = await Promise.all([
+        portfolioApi.getBalanceSummary(
+          activePortfolio.externalUuid,
+          activePortfolio.reportingCurrency,
+        ),
+        portfolioApi.listTransactions(activePortfolio.externalUuid, {
+          currency: activePortfolio.reportingCurrency,
+          page: 0,
+          size: 50,
+        }),
+        paperTradingApi.listSessions(activePortfolio.externalUuid),
+        paperTradingApi.listOrders(activePortfolio.externalUuid),
+        paperTradingApi.listPositions(activePortfolio.externalUuid),
+        paperTradingApi.getMetrics(activePortfolio.externalUuid),
+        paperTradingApi.reconcile(activePortfolio.externalUuid),
+        paperTradingApi
+          .getOperationsOverview(activePortfolio.externalUuid, activePortfolio.reportingCurrency)
+          .catch(() => null),
+      ])
+
+      if (seq !== requestSeqRef.current) return
+
+      setBalance(bal)
+      setTransactions(txPage.items)
+      setSessions(sessPage.items)
+      setOrders(orderPage.items)
+      setPositions(posPage.items)
+      setMetrics(met)
+      setReconciliation(recon)
+      setOpsOverview(overview)
+      setViewState('ready')
+    } catch (error) {
+      if (seq !== requestSeqRef.current) return
+      const classified = classifyApiError(error)
+      setViewState(classified.state)
+      setErrorMessage(classified.message)
+    }
+  }, [hasBackendSession, canRead])
+
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadPaperWorkspace()
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [loadPaperWorkspace])
+
+  const handleInitializeCapital = async () => {
+    if (!canExecutePaper || isInitializing) return
+    setIsInitializing(true)
+    setActionError(null)
+    try {
+      await portfolioApi.initializeStandardPaperPortfolio()
+      await loadPaperWorkspace()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsInitializing(false)
+    }
   }
 
-  const handleEmergencyStop = () => {
-    setEmergencyStopped(true)
-    setDeployments((prev) =>
-      prev.map((d) =>
-        d.state === 'Running' ? { ...d, state: 'Paused' } : d,
-      ),
-    )
-    pushActivity(
-      'Risk limit warnings',
-      'danger',
-      'Paper Risk Engine',
-      'Emergency Paper-Trading Stop activated — all running paper strategies paused.',
-    )
+  const handleOpenStartSession = async () => {
+    const nextOpen = !showStartSessionForm
+    setShowStartSessionForm(nextOpen)
+    if (!nextOpen) return
+    setLoadingSessionPrereqs(true)
+    setActionError(null)
+    try {
+      const [stratPage, riskCfg] = await Promise.all([
+        strategyApi.listStrategies({ includeArchived: false, page: 0, size: 50 }),
+        riskApi.getActiveConfiguration('PAPER').catch(() => null),
+      ])
+      setActivePaperRiskConfig(riskCfg)
+      const versionPages = await Promise.all(
+        stratPage.items.map(async (strategy) => {
+          const vp = await strategyApi.listVersions(strategy.externalUuid, { page: 0, size: 20 })
+          return vp.items
+            .filter((v) => v.immutable && v.lifecycleState === 'PAPER_TRADING')
+            .map((version) => ({ strategy, version }))
+        }),
+      )
+      const flat = versionPages.flat()
+      setEligibleVersions(flat)
+      setSelectedVersionUuid((prev) => prev || flat[0]?.version.externalUuid || '')
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setLoadingSessionPrereqs(false)
+    }
   }
 
-  const handleResetEmergencyStop = () => {
-    setEmergencyStopped(false)
-    pushActivity(
-      'Strategy pause/resume',
-      'info',
-      'Paper Risk Engine',
-      'Emergency Paper-Trading safety latch reset in UI sandbox.',
-    )
+  const handleStartSession = async () => {
+    if (!canManageSession || !portfolio || !activePaperRiskConfig || !selectedVersionUuid || isStartingSession) {
+      return
+    }
+    setIsStartingSession(true)
+    setActionError(null)
+    try {
+      await paperTradingApi.startSession({
+        portfolioUuid: portfolio.externalUuid,
+        strategyVersionUuid: selectedVersionUuid,
+        riskConfigurationUuid: activePaperRiskConfig.externalUuid,
+        leverage: sessionLeverage.trim() || '2.0000',
+        riskPerTradePct: sessionRiskPct.trim() || '0.5000',
+      })
+      setShowStartSessionForm(false)
+      await loadPaperWorkspace()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsStartingSession(false)
+    }
   }
+
+  const handleSessionAction = async (
+    sessionUuid: string,
+    action: 'pause' | 'resume' | 'stop',
+  ) => {
+    if (!canManageSession) return
+    setActionError(null)
+    try {
+      if (action === 'pause') {
+        await paperTradingApi.pauseSession(sessionUuid, 'Paused from Paper Trading UI')
+      } else if (action === 'resume') {
+        await paperTradingApi.resumeSession(sessionUuid, 'Resumed from Paper Trading UI')
+      } else {
+        await paperTradingApi.stopSession(sessionUuid, 'Stopped from Paper Trading UI')
+      }
+      await loadPaperWorkspace()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    }
+  }
+
+  const handleRecoverSessions = async () => {
+    if (!canExecutePaper || !portfolio || isBusyOpsAction) return
+    setIsBusyOpsAction(true)
+    setActionError(null)
+    try {
+      await paperTradingApi.recoverSessions(portfolio.externalUuid)
+      await loadPaperWorkspace()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsBusyOpsAction(false)
+    }
+  }
+
+  const handleRunReconciliation = async () => {
+    if (!canExecutePaper || !portfolio || isBusyOpsAction) return
+    setIsBusyOpsAction(true)
+    setActionError(null)
+    try {
+      await paperTradingApi.runOperationalReconciliation(portfolio.externalUuid, { currency })
+      await loadPaperWorkspace()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsBusyOpsAction(false)
+    }
+  }
+
+  const handleTriggerEmergencyClose = async (reason: string) => {
+    if (!canEmergencyClose || !portfolio || isBusyOpsAction) return
+    setIsBusyOpsAction(true)
+    setActionError(null)
+    try {
+      await paperTradingApi.triggerPaperEmergencyClose({
+        portfolioUuid: portfolio.externalUuid,
+        reason: reason.trim() || 'Controlled simulated paper emergency close',
+      })
+      await loadPaperWorkspace()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsBusyOpsAction(false)
+    }
+  }
+
+  const handleGenerateReport = async (reportType: PaperReportType) => {
+    if (!canGenerateReport || !portfolio || isBusyOpsAction) return
+    setIsBusyOpsAction(true)
+    setActionError(null)
+    try {
+      await paperTradingApi.generateOperationalReport({
+        portfolioUuid: portfolio.externalUuid,
+        reportType,
+      })
+      await loadPaperWorkspace()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsBusyOpsAction(false)
+    }
+  }
+
+  const currency = portfolio?.reportingCurrency ?? balance?.currency ?? 'INR'
+
+  const persistedStartingCapital = useMemo(() => {
+    const deposits = transactions
+      .filter((tx) => tx.entryType === 'DEPOSIT')
+      .map((tx) => tx.signedAmountSettlement)
+    if (deposits.length === 0) return null
+    return sumDecimalValues(deposits)
+  }, [transactions])
+
+  const openPositions = useMemo(
+    () => positions.filter((p) => p.status === 'OPEN'),
+    [positions],
+  )
 
   return (
     <div className="space-y-4 sm:space-y-5">
       <PageHeader
         title="Paper Trading"
-        description="Simulated execution environment for PASS-validated strategies with zero real capital or exchange routing."
-        badge="SIMULATED DEMO DATA"
+        description="Simulated execution engine backed by persisted MySQL paper portfolios, ledger balances, and reconciliation checks."
+        badge={portfolio ? `PAPER SANDBOX • ${currency}` : 'UNINITIALIZED'}
         actions={
-          <StatusIndicator
-            label="Paper Engine"
-            value={emergencyStopped ? 'Emergency Stopped' : 'Sandbox Active'}
-            tone={emergencyStopped ? 'danger' : 'accent'}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusIndicator label="Execution Mode" value="Paper Sandbox" tone="accent" />
+            {canExecutePaper &&
+              (viewState === 'empty' ||
+                (viewState === 'ready' && persistedStartingCapital === null)) && (
+                <button
+                  type="button"
+                  disabled={isInitializing}
+                  onClick={() => void handleInitializeCapital()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#9fe870] px-3 py-1.5 text-xs font-semibold text-[#0b0d10] hover:bg-[#b5f28d] disabled:opacity-60"
+                >
+                  {isInitializing
+                    ? 'Initializing...'
+                    : `Initialize Paper Capital (${formatCurrencyAmount(
+                        STANDARD_PAPER_INITIAL_CAPITAL_INR,
+                        'INR',
+                      )})`}
+                </button>
+              )}
+            <button
+              type="button"
+              disabled={!canRead}
+              onClick={() => void loadPaperWorkspace()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#252c38] bg-[#13171e] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-[#323c4c] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+          </div>
         }
       />
 
-      <div className="flex items-center gap-2 rounded-lg border border-[#252c38] bg-[#13171e] px-3.5 py-2.5 text-xs text-slate-400">
-        <Info className="h-4 w-4 shrink-0 text-[#9fe870]" aria-hidden="true" />
-        <span>
-          <strong className="text-slate-200">SIMULATED DEMO DATA:</strong>{' '}
-          All paper balances, fills, and positions are browser-only simulations. No real orders are executed and strategies never auto-progress to live trading.
-        </span>
-      </div>
+      {viewState !== 'ready' && (
+        <DataStateBanner
+          state={viewState}
+          title={
+            viewState === 'empty'
+              ? 'Paper Portfolio Not Initialized'
+              : viewState === 'unauthenticated'
+                ? 'Backend Session Required'
+                : 'Paper Trading Status'
+          }
+          message={errorMessage}
+          onRetry={viewState !== 'unauthenticated' ? () => void loadPaperWorkspace() : undefined}
+        />
+      )}
 
-      {/* 1. Paper Trading Dashboard (8 KPI Cards) */}
-      <section
-        aria-label="Paper trading KPI summary"
-        className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4"
-      >
+      {actionError && (
+        <DataStateBanner state="error" title="Paper Action Error" message={actionError} />
+      )}
+
+      <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
-          label="Paper Portfolio Equity"
-          value={formatCurrency(portfolioStats.virtualEquity)}
-          delta={formatCurrency(portfolioStats.netPortfolioPnl, true)}
-          deltaTone={portfolioStats.netPortfolioPnl >= 0 ? 'profit' : 'loss'}
-          sublabel="SIMULATED DEMO DATA • Virtual total"
-          icon={<Wallet className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Available Virtual Balance"
-          value={formatCurrency(portfolioStats.availableBalance)}
-          delta={`${formatCurrency(portfolioStats.usedMargin)} margin`}
+          label="Virtual Equity"
+          value={
+            balance ? formatCurrencyAmount(balance.totalEquityCurrency, currency) : '—'
+          }
+          delta={
+            persistedStartingCapital !== null
+              ? `Seeded: ${formatCurrencyAmount(persistedStartingCapital, currency)}`
+              : 'Not seeded'
+          }
           deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA • Free virtual funds"
-          icon={<DollarSign className="h-4 w-4" aria-hidden="true" />}
+          sublabel={
+            balance
+              ? `Available: ${formatCurrencyAmount(balance.availableBalance, currency)}`
+              : 'Persisted ledger required'
+          }
+          icon={<Wallet className="h-4 w-4" />}
         />
         <MetricCard
-          label="Realized Net P&L"
-          value={formatCurrency(portfolioStats.realizedPnl, true)}
-          delta="Closed sims"
-          deltaTone={portfolioStats.realizedPnl >= 0 ? 'profit' : 'loss'}
-          sublabel="SIMULATED DEMO DATA • Settled virtual P&L"
-          icon={<TrendingUp className="h-4 w-4" aria-hidden="true" />}
+          label="Cumulative Net P&L"
+          value={
+            metrics
+              ? formatCurrencyAmount(metrics.cumulativeNetPnl, currency, true)
+              : '—'
+          }
+          delta={
+            metrics
+              ? `IST Daily: ${formatCurrencyAmount(metrics.istDailyNetPnl, currency, true)}`
+              : 'No metrics'
+          }
+          deltaTone={
+            metrics && isDecimalPositive(metrics.cumulativeNetPnl)
+              ? 'profit'
+              : metrics && isDecimalNegative(metrics.cumulativeNetPnl)
+                ? 'loss'
+                : 'neutral'
+          }
+          sublabel={
+            metrics
+              ? `Fees: ${formatCurrencyAmount(metrics.cumulativeSimulatedFees, currency)}`
+              : 'No simulated fills yet'
+          }
+          icon={<TrendingUp className="h-4 w-4" />}
         />
         <MetricCard
-          label="Unrealized Net P&L"
-          value={formatCurrency(portfolioStats.unrealizedPnl, true)}
-          delta="Open sims"
-          deltaTone={portfolioStats.unrealizedPnl >= 0 ? 'profit' : 'loss'}
-          sublabel="SIMULATED DEMO DATA • After est. fees"
-          icon={<Activity className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Today's Net P&L"
-          value={formatCurrency(portfolioStats.todayNetPnl, true)}
-          delta="Session"
-          deltaTone={portfolioStats.todayNetPnl >= 0 ? 'profit' : 'loss'}
-          sublabel="SIMULATED DEMO DATA • Paper day P&L"
-          icon={<TrendingUp className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Active Paper Positions"
-          value={String(positions.length)}
-          delta="Simulated"
+          label="Open Paper Positions"
+          value={String(openPositions.length)}
+          delta={`${positions.length} total`}
           deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA • Open contracts"
-          icon={<Briefcase className="h-4 w-4" aria-hidden="true" />}
+          sublabel={`Locked Margin: ${balance ? formatCurrencyAmount(balance.lockedMargin, currency) : '—'}`}
+          icon={<Briefcase className="h-4 w-4" />}
         />
         <MetricCard
-          label="Active Paper Strategies"
-          value={String(portfolioStats.activeStrategies)}
-          delta={`${deployments.length} deployed`}
+          label="Sessions & Orders"
+          value={String(metrics?.runningSessions ?? 0)}
+          delta={`${sessions.length} sessions • ${orders.length} orders`}
           deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA • Running in sandbox"
-          icon={<PlaySquare className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Total Paper Trades"
-          value={String(portfolioStats.totalTrades)}
-          delta={`${orders.length} orders`}
-          deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA • Virtual fills"
-          icon={<Layers className="h-4 w-4" aria-hidden="true" />}
+          sublabel={
+            reconciliation
+              ? reconciliation.balanced
+                ? 'Ledger Reconciled'
+                : 'Discrepancy Detected'
+              : 'Awaiting reconciliation'
+          }
+          icon={<Activity className="h-4 w-4" />}
         />
       </section>
 
-      {/* 2 & 3. Paper Configuration + Strategy Controls */}
-      <PaperConfigAndControls
-        config={config}
-        deployments={deployments}
-        emergencyStopped={emergencyStopped}
-        onChangeConfig={setConfig}
-        onStartPaperStrategy={handleStartPaperStrategy}
-        onPauseDeployment={handlePauseDeployment}
-        onResumeDeployment={handleResumeDeployment}
-        onStopDeployment={handleStopDeployment}
-      />
-
-      {/* 4 & 9. Paper Portfolio, Allocation & Risk/Safety */}
-      <PaperPortfolioAndSafety
-        initialCapital={portfolioStats.initialCapital}
-        virtualEquity={portfolioStats.virtualEquity}
-        availableBalance={portfolioStats.availableBalance}
-        usedMargin={portfolioStats.usedMargin}
-        realizedPnl={portfolioStats.realizedPnl}
-        unrealizedPnl={portfolioStats.unrealizedPnl}
-        netPortfolioPnl={portfolioStats.netPortfolioPnl}
-        allocation={portfolioStats.allocation}
-        maxDailyLossPct={config.maxDailyLossPct}
-        maxDrawdownPct={config.maxDrawdownPct}
-        perTradeRiskPct={config.riskPerTradePct}
-        maxLeverage={config.leverage}
-        staleMarketWarning={staleMarketWarning}
-        emergencyStopped={emergencyStopped}
-        onToggleStaleWarning={() => setStaleMarketWarning((prev) => !prev)}
-        onEmergencyStop={handleEmergencyStop}
-        onResetEmergencyStop={handleResetEmergencyStop}
-      />
-
-      {/* Section Tabs for Positions & Orders / Analytics / Activity */}
-      <div
-        role="tablist"
-        aria-label="Paper trading workspace sections"
-        className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'positions_orders'}
-          onClick={() => setActiveTab('positions_orders')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'positions_orders'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Positions & Orders ({positions.length} open / {orders.length} orders)
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'analytics'}
-          onClick={() => setActiveTab('analytics')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'analytics'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Performance Analytics (Net P&L)
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'activity'}
-          onClick={() => setActiveTab('activity')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'activity'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Paper Activity Log ({activity.length})
-        </button>
+      <div role="tablist" className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3">
+        {[
+          { id: 'positions_orders' as const, label: `Positions & Orders (${openPositions.length} / ${orders.length})` },
+          { id: 'sessions' as const, label: `Paper Sessions (${sessions.length})` },
+          { id: 'operations' as const, label: 'Operations & Risk Console' },
+          { id: 'reconciliation' as const, label: 'Reconciliation Report' },
+          { id: 'evidence_alerts' as const, label: 'Evidence, Reports & Alerts' },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`rounded-lg border px-3.5 py-2 text-xs font-medium ${
+              activeTab === tab.id
+                ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
+                : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {activeTab === 'positions_orders' && (
-        <div className="space-y-6">
-          <OpenPaperPositionsTable
-            positions={positions}
-            onAdjustStop={handleAdjustStop}
-            onManualExit={handleManualExit}
-          />
-          <PaperOrdersLogPanel orders={orders} />
+        <div className="grid gap-4 xl:grid-cols-2">
+          <ChartCard
+            title="Paper Positions"
+            subtitle="Settlement P&L shown in reporting currency; contract prices reflect quote currency"
+            badge={`${positions.length} RECORDS`}
+          >
+            {positions.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 p-6 text-center text-xs text-slate-400">
+                No simulated paper positions recorded yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#252c38] text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="py-2 pr-3">Symbol</th>
+                      <th className="py-2 pr-3">Side</th>
+                      <th className="py-2 pr-3">Status</th>
+                      <th className="py-2 pr-3">Qty</th>
+                      <th className="py-2 pr-3">Net P&amp;L ({currency})</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#252c38]/60">
+                    {positions.map((pos) => (
+                      <tr key={pos.externalUuid}>
+                        <td className="py-2 pr-3 font-mono font-semibold text-slate-100">
+                          {pos.instrumentSymbol}
+                        </td>
+                        <td className="py-2 pr-3 font-mono text-slate-300">{pos.direction}</td>
+                        <td className="py-2 pr-3 font-mono text-slate-300">{pos.status}</td>
+                        <td className="py-2 pr-3 font-mono text-slate-300">
+                          {formatDecimalQuantity(pos.quantity)}
+                        </td>
+                        <td
+                          className={`py-2 pr-3 font-mono font-semibold ${
+                            isDecimalNegative(pos.netPnlCumulative)
+                              ? 'text-[#f87171]'
+                              : 'text-[#4ade80]'
+                          }`}
+                        >
+                          {formatCurrencyAmount(pos.netPnlCumulative, pos.settlementCurrency, true)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </ChartCard>
+
+          <ChartCard
+            title="Paper Orders"
+            subtitle="Persisted simulated execution orders"
+            badge={`${orders.length} ORDERS`}
+          >
+            {orders.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 p-6 text-center text-xs text-slate-400">
+                No paper orders persisted yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#252c38] text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="py-2 pr-3">Symbol</th>
+                      <th className="py-2 pr-3">Type</th>
+                      <th className="py-2 pr-3">Status</th>
+                      <th className="py-2 pr-3">Filled / Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#252c38]/60">
+                    {orders.map((ord) => (
+                      <tr key={ord.externalUuid}>
+                        <td className="py-2 pr-3 font-mono font-semibold text-slate-100">
+                          {ord.instrumentSymbol} ({ord.direction})
+                        </td>
+                        <td className="py-2 pr-3 font-mono text-slate-300">{ord.orderType}</td>
+                        <td className="py-2 pr-3 font-mono text-slate-200">{ord.status}</td>
+                        <td className="py-2 pr-3 font-mono text-slate-300">
+                          {formatDecimalQuantity(ord.filledQuantity)} /{' '}
+                          {formatDecimalQuantity(ord.quantity)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </ChartCard>
         </div>
       )}
 
-      {activeTab === 'analytics' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Paper Performance Analytics..." />}>
-          <PaperPerformanceAnalytics deployments={deployments} />
-        </Suspense>
+      {activeTab === 'sessions' && (
+        <ChartCard
+          title="Paper Trading Sessions"
+          subtitle="Persisted session states tied to locked strategy versions & risk configurations"
+          badge={`${sessions.length} SESSIONS`}
+          action={
+            portfolio && canManageSession ? (
+              <button
+                type="button"
+                onClick={() => void handleOpenStartSession()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#9fe870] px-2.5 py-1 text-xs font-semibold text-[#0b0d10] hover:bg-[#b5f28d]"
+              >
+                <Play className="h-3 w-3" />
+                Start Paper Session
+              </button>
+            ) : undefined
+          }
+        >
+          {showStartSessionForm && portfolio && canManageSession && (
+            <div className="mb-4 space-y-3 rounded-lg border border-[#252c38] bg-[#0b0d10] p-3.5 text-xs">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold text-slate-100">
+                  Launch Forward Paper-Trading Session
+                </p>
+                {activePaperRiskConfig && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    Risk Config v{activePaperRiskConfig.configVersion} (Max Lev{' '}
+                    {formatDecimalQuantity(activePaperRiskConfig.maxLeverage, 2)}x)
+                  </span>
+                )}
+              </div>
+              {loadingSessionPrereqs ? (
+                <p className="text-slate-400">Loading eligible PAPER_TRADING strategy versions...</p>
+              ) : !activePaperRiskConfig ? (
+                <p className="text-amber-300">
+                  No active PAPER risk configuration found. Initialize PAPER risk defaults in Risk Center first.
+                </p>
+              ) : eligibleVersions.length === 0 ? (
+                <p className="text-slate-400">
+                  No immutable strategy versions are currently in PAPER_TRADING state. Pass Stages A-C qualification and advance a version to PAPER_TRADING first.
+                </p>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <label className="flex flex-col gap-1 sm:col-span-2">
+                    <span className="text-slate-400">Strategy Version (PAPER_TRADING)</span>
+                    <select
+                      value={selectedVersionUuid}
+                      onChange={(e) => setSelectedVersionUuid(e.target.value)}
+                      className="rounded border border-[#252c38] bg-[#13171e] px-2.5 py-1.5 text-slate-100"
+                    >
+                      {eligibleVersions.map(({ strategy, version }) => (
+                        <option key={version.externalUuid} value={version.externalUuid}>
+                          {strategy.name} v{version.versionSemver}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-slate-400">Leverage</span>
+                    <input
+                      type="text"
+                      value={sessionLeverage}
+                      onChange={(e) => setSessionLeverage(e.target.value)}
+                      className="rounded border border-[#252c38] bg-[#13171e] px-2.5 py-1.5 font-mono text-slate-100"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-slate-400">Risk / Trade (%)</span>
+                    <input
+                      type="text"
+                      value={sessionRiskPct}
+                      onChange={(e) => setSessionRiskPct(e.target.value)}
+                      className="rounded border border-[#252c38] bg-[#13171e] px-2.5 py-1.5 font-mono text-slate-100"
+                    />
+                  </label>
+                  <div className="flex items-end sm:col-span-4 justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowStartSessionForm(false)}
+                      className="rounded border border-[#252c38] px-3 py-1.5 text-slate-300"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isStartingSession || !selectedVersionUuid}
+                      onClick={() => void handleStartSession()}
+                      className="rounded bg-[#9fe870] px-3 py-1.5 font-semibold text-[#0b0d10] disabled:opacity-50"
+                    >
+                      {isStartingSession ? 'Starting...' : 'Confirm Start Session'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {sessions.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 p-6 text-center text-xs text-slate-400">
+              No paper trading sessions started yet.
+            </p>
+          ) : (
+            <div className="space-y-2.5 text-xs">
+              {sessions.map((sess) => (
+                <div
+                  key={sess.externalUuid}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#252c38] bg-[#0b0d10] p-3.5"
+                >
+                  <div className="space-y-1">
+                    <p className="font-mono font-semibold text-slate-100">
+                      Session {sess.externalUuid.slice(0, 8)} • Ver {sess.strategyVersionUuid.slice(0, 8)} • {sess.sessionStatus}
+                    </p>
+                    <p className="text-slate-400">
+                      Leverage: {formatDecimalQuantity(sess.leverage, 2)}x • Risk/Trade:{' '}
+                      {formatDecimalQuantity(sess.riskPerTradePct, 2)}% • Started:{' '}
+                      {formatNotificationTimestampIst(sess.startedAtUtc)}
+                    </p>
+                  </div>
+
+                  {canManageSession &&
+                    sess.sessionStatus !== 'STOPPED' &&
+                    sess.sessionStatus !== 'HALTED_BY_RISK' && (
+                    <div className="flex items-center gap-2">
+                      {sess.sessionStatus === 'RUNNING' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleSessionAction(sess.externalUuid, 'pause')}
+                          className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-amber-300"
+                        >
+                          <Pause className="h-3 w-3" />
+                          Pause
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleSessionAction(sess.externalUuid, 'resume')}
+                          className="inline-flex items-center gap-1 rounded border border-[#9fe870]/35 bg-[#9fe870]/10 px-2.5 py-1 text-[#9fe870]"
+                        >
+                          <Play className="h-3 w-3" />
+                          Resume
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleSessionAction(sess.externalUuid, 'stop')}
+                        className="inline-flex items-center gap-1 rounded border border-[#ef4444]/35 bg-[#ef4444]/10 px-2.5 py-1 text-[#fca5a5]"
+                      >
+                        <Square className="h-3 w-3" />
+                        Stop
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </ChartCard>
       )}
 
-      {activeTab === 'activity' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Paper Activity Log..." />}>
-          <PaperActivityLogPanel events={activity} />
-        </Suspense>
+      {activeTab === 'operations' && (
+        <PaperOperationsPanels
+          mode="operations"
+          overview={opsOverview}
+          currency={currency}
+          canExecutePaper={canExecutePaper}
+          canEmergencyClose={canEmergencyClose}
+          canGenerateReport={canGenerateReport}
+          isBusyAction={isBusyOpsAction}
+          onTriggerEmergencyClose={handleTriggerEmergencyClose}
+          onGenerateReport={handleGenerateReport}
+          onRunReconciliation={handleRunReconciliation}
+          onRecoverSessions={handleRecoverSessions}
+        />
+      )}
+
+      {activeTab === 'reconciliation' && (
+        <ChartCard
+          title="Paper Ledger Reconciliation"
+          subtitle="Live check comparing persisted paper positions, orders, fills, and ledger balances"
+          badge={reconciliation?.balanced ? 'BALANCED' : 'UNAVAILABLE'}
+          action={
+            canExecutePaper && portfolio ? (
+              <button
+                type="button"
+                disabled={isBusyOpsAction}
+                onClick={() => void handleRunReconciliation()}
+                className="inline-flex items-center gap-1 rounded border border-[#252c38] bg-[#0b0d10] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-[#9fe870]/50 disabled:opacity-50"
+              >
+                <RefreshCw className="h-3 w-3 text-[#9fe870]" />
+                {isBusyOpsAction ? 'Running...' : 'Run Persisted Reconciliation'}
+              </button>
+            ) : undefined
+          }
+        >
+          {!reconciliation ? (
+            <p className="rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 p-6 text-center text-xs text-slate-400">
+              Initialize a paper portfolio first to run ledger reconciliation.
+            </p>
+          ) : (
+            <dl className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border border-[#252c38] bg-[#0b0d10] p-3">
+                <dt className="text-slate-500">Ledger Parity</dt>
+                <dd className="mt-1 font-mono font-semibold text-[#9fe870]">
+                  {reconciliation.balanced ? 'BALANCED' : 'DISCREPANCY'}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-[#252c38] bg-[#0b0d10] p-3">
+                <dt className="text-slate-500">Checked Orders / Positions</dt>
+                <dd className="mt-1 font-mono font-semibold text-slate-100">
+                  {reconciliation.checkedOrdersCount} / {reconciliation.checkedPositionsCount}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-[#252c38] bg-[#0b0d10] p-3">
+                <dt className="text-slate-500">Ambiguous Orders</dt>
+                <dd className="mt-1 font-mono font-semibold text-slate-100">
+                  {reconciliation.ambiguousOrdersCount}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-[#252c38] bg-[#0b0d10] p-3">
+                <dt className="text-slate-500">Reconciled (IST)</dt>
+                <dd className="mt-1 font-mono text-slate-300">
+                  {formatNotificationTimestampIst(reconciliation.reconciledAtUtc)}
+                </dd>
+              </div>
+            </dl>
+          )}
+        </ChartCard>
+      )}
+
+      {activeTab === 'evidence_alerts' && (
+        <PaperOperationsPanels
+          mode="evidence_alerts"
+          overview={opsOverview}
+          currency={currency}
+          canExecutePaper={canExecutePaper}
+          canEmergencyClose={canEmergencyClose}
+          canGenerateReport={canGenerateReport}
+          isBusyAction={isBusyOpsAction}
+          onTriggerEmergencyClose={handleTriggerEmergencyClose}
+          onGenerateReport={handleGenerateReport}
+          onRunReconciliation={handleRunReconciliation}
+          onRecoverSessions={handleRecoverSessions}
+        />
       )}
     </div>
   )

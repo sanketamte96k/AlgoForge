@@ -14,6 +14,8 @@ public interface OutOfSampleResultRepository extends JpaRepository<OutOfSampleRe
         Boolean passedFold
     );
 
+    List<OutOfSampleResultEntity> findByWalkForwardRun_IdOrderByFoldIndexAsc(Long walkForwardRunId);
+
     Slice<OutOfSampleResultEntity> findByWalkForwardRun_IdAndPassedFoldOrderByFoldIndexAscIdAsc(
         Long walkForwardRunId,
         Boolean passedFold,

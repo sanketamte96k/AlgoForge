@@ -22,4 +22,6 @@ public interface RiskViolationRepository extends JpaRepository<RiskViolationEnti
     List<RiskViolationEntity> findByStrategyVersion_Id(Long strategyVersionId);
 
     Slice<RiskViolationEntity> findByStrategyVersion_IdOrderByIdDesc(Long strategyVersionId, Pageable pageable);
+
+    Slice<RiskViolationEntity> findByStrategyVersion_IdAndIdGreaterThanOrderByIdAsc(Long strategyVersionId, Long afterId, Pageable pageable);
 }

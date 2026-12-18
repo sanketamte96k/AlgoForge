@@ -2,8 +2,8 @@ package com.algoforge.entity;
 
 import com.algoforge.common.persistence.StrategyTimeframeConverter;
 import com.algoforge.common.persistence.UuidV7Generator;
-import com.algoforge.enums.AsyncJobStatus;
 import com.algoforge.enums.DataQualityStatus;
+import com.algoforge.enums.HistoricalDataJobStatus;
 import com.algoforge.enums.StrategyTimeframe;
 import jakarta.persistence.Column;
 import jakarta.persistence.Convert;
@@ -65,11 +65,32 @@ public class HistoricalDataJobEntity {
     @Column(name = "range_end_utc", nullable = false)
     private Instant rangeEndUtc;
 
+    @Column(name = "last_checkpoint_utc")
+    private Instant lastCheckpointUtc;
+
+    @Column(name = "available_range_start_utc")
+    private Instant availableRangeStartUtc;
+
+    @Column(name = "available_range_end_utc")
+    private Instant availableRangeEndUtc;
+
     @Column(name = "candles_fetched", nullable = false)
     private Integer candlesFetched = 0;
 
+    @Column(name = "candles_inserted", nullable = false)
+    private Integer candlesInserted = 0;
+
+    @Column(name = "duplicate_candles_skipped", nullable = false)
+    private Integer duplicateCandlesSkipped = 0;
+
+    @Column(name = "invalid_candles_rejected", nullable = false)
+    private Integer invalidCandlesRejected = 0;
+
     @Column(name = "gap_count", nullable = false)
     private Integer gapCount = 0;
+
+    @Column(name = "retry_count", nullable = false)
+    private Integer retryCount = 0;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "data_quality_status", nullable = false, columnDefinition = "ENUM('VERIFIED','GAPS_DETECTED','STALE','FAILED')")
@@ -83,8 +104,21 @@ public class HistoricalDataJobEntity {
     private String parquetSha256;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "job_status", nullable = false, columnDefinition = "ENUM('QUEUED','RUNNING','COMPLETED','FAILED')")
-    private AsyncJobStatus jobStatus;
+    @Column(
+        name = "job_status",
+        nullable = false,
+        columnDefinition = "ENUM('CREATED','QUEUED','RUNNING','PAUSED','COMPLETED','COMPLETED_WITH_GAPS','FAILED','CANCELLED')"
+    )
+    private HistoricalDataJobStatus jobStatus;
+
+    @Column(name = "started_at_utc")
+    private Instant startedAtUtc;
+
+    @Column(name = "completed_at_utc")
+    private Instant completedAtUtc;
+
+    @Column(name = "failure_reason", length = 500)
+    private String failureReason;
 
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     private Instant createdAtUtc;
@@ -101,8 +135,20 @@ public class HistoricalDataJobEntity {
         if (this.candlesFetched == null) {
             this.candlesFetched = 0;
         }
+        if (this.candlesInserted == null) {
+            this.candlesInserted = 0;
+        }
+        if (this.duplicateCandlesSkipped == null) {
+            this.duplicateCandlesSkipped = 0;
+        }
+        if (this.invalidCandlesRejected == null) {
+            this.invalidCandlesRejected = 0;
+        }
         if (this.gapCount == null) {
             this.gapCount = 0;
+        }
+        if (this.retryCount == null) {
+            this.retryCount = 0;
         }
         if (this.createdAtUtc == null) {
             this.createdAtUtc = now;
@@ -183,6 +229,30 @@ public class HistoricalDataJobEntity {
         this.rangeEndUtc = rangeEndUtc;
     }
 
+    public Instant getLastCheckpointUtc() {
+        return lastCheckpointUtc;
+    }
+
+    public void setLastCheckpointUtc(Instant lastCheckpointUtc) {
+        this.lastCheckpointUtc = lastCheckpointUtc;
+    }
+
+    public Instant getAvailableRangeStartUtc() {
+        return availableRangeStartUtc;
+    }
+
+    public void setAvailableRangeStartUtc(Instant availableRangeStartUtc) {
+        this.availableRangeStartUtc = availableRangeStartUtc;
+    }
+
+    public Instant getAvailableRangeEndUtc() {
+        return availableRangeEndUtc;
+    }
+
+    public void setAvailableRangeEndUtc(Instant availableRangeEndUtc) {
+        this.availableRangeEndUtc = availableRangeEndUtc;
+    }
+
     public Integer getCandlesFetched() {
         return candlesFetched;
     }
@@ -191,12 +261,44 @@ public class HistoricalDataJobEntity {
         this.candlesFetched = candlesFetched;
     }
 
+    public Integer getCandlesInserted() {
+        return candlesInserted;
+    }
+
+    public void setCandlesInserted(Integer candlesInserted) {
+        this.candlesInserted = candlesInserted;
+    }
+
+    public Integer getDuplicateCandlesSkipped() {
+        return duplicateCandlesSkipped;
+    }
+
+    public void setDuplicateCandlesSkipped(Integer duplicateCandlesSkipped) {
+        this.duplicateCandlesSkipped = duplicateCandlesSkipped;
+    }
+
+    public Integer getInvalidCandlesRejected() {
+        return invalidCandlesRejected;
+    }
+
+    public void setInvalidCandlesRejected(Integer invalidCandlesRejected) {
+        this.invalidCandlesRejected = invalidCandlesRejected;
+    }
+
     public Integer getGapCount() {
         return gapCount;
     }
 
     public void setGapCount(Integer gapCount) {
         this.gapCount = gapCount;
+    }
+
+    public Integer getRetryCount() {
+        return retryCount;
+    }
+
+    public void setRetryCount(Integer retryCount) {
+        this.retryCount = retryCount;
     }
 
     public DataQualityStatus getDataQualityStatus() {
@@ -223,12 +325,36 @@ public class HistoricalDataJobEntity {
         this.parquetSha256 = parquetSha256;
     }
 
-    public AsyncJobStatus getJobStatus() {
+    public HistoricalDataJobStatus getJobStatus() {
         return jobStatus;
     }
 
-    public void setJobStatus(AsyncJobStatus jobStatus) {
+    public void setJobStatus(HistoricalDataJobStatus jobStatus) {
         this.jobStatus = jobStatus;
+    }
+
+    public Instant getStartedAtUtc() {
+        return startedAtUtc;
+    }
+
+    public void setStartedAtUtc(Instant startedAtUtc) {
+        this.startedAtUtc = startedAtUtc;
+    }
+
+    public Instant getCompletedAtUtc() {
+        return completedAtUtc;
+    }
+
+    public void setCompletedAtUtc(Instant completedAtUtc) {
+        this.completedAtUtc = completedAtUtc;
+    }
+
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    public void setFailureReason(String failureReason) {
+        this.failureReason = failureReason;
     }
 
     public Instant getCreatedAtUtc() {

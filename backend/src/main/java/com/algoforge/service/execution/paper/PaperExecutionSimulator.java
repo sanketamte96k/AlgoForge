@@ -12,6 +12,8 @@ import com.algoforge.enums.OrderType;
 import com.algoforge.enums.PaperSessionStatus;
 import com.algoforge.enums.TradeSide;
 import com.algoforge.repository.PaperOrderRepository;
+import com.algoforge.repository.PaperTradingSessionRepository;
+import com.algoforge.repository.PortfolioRepository;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperOrderFillResponse;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.SimulatePaperOrderRequest;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.SimulatedMarketObservationInput;
@@ -36,6 +38,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class PaperExecutionSimulator {
 
+    private final PortfolioRepository portfolioRepository;
+    private final PaperTradingSessionRepository sessionRepository;
     private final PaperOrderRepository paperOrderRepository;
     private final PaperFillService paperFillService;
     private final PaperOrderService paperOrderService;
@@ -43,12 +47,16 @@ public class PaperExecutionSimulator {
     private final long maxMarketDataAgeSeconds;
 
     public PaperExecutionSimulator(
+        PortfolioRepository portfolioRepository,
+        PaperTradingSessionRepository sessionRepository,
         PaperOrderRepository paperOrderRepository,
         PaperFillService paperFillService,
         PaperOrderService paperOrderService,
         Clock utcClock,
         @Value("${algoforge.paper.max-market-data-age-seconds:60}") long maxMarketDataAgeSeconds
     ) {
+        this.portfolioRepository = portfolioRepository;
+        this.sessionRepository = sessionRepository;
         this.paperOrderRepository = paperOrderRepository;
         this.paperFillService = paperFillService;
         this.paperOrderService = paperOrderService;
@@ -67,10 +75,17 @@ public class PaperExecutionSimulator {
         String correlationId
     ) {
         Instant nowUtc = utcClock.instant();
+        // Canonical lock order: Portfolio -> Session -> Order -> Position -> Outbox
+        Long portfolioId = paperOrderRepository.findPortfolioIdByExternalUuid(orderUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
+        Long sessionId = paperOrderRepository.findSessionIdByExternalUuid(orderUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
+        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
+        PaperTradingSessionEntity session = sessionRepository.findByIdForUpdate(sessionId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
         PaperOrderEntity order = paperOrderRepository.findByExternalUuidForUpdate(orderUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
-        PaperTradingSessionEntity session = order.getPaperTradingSession();
-        PortfolioEntity portfolio = session.getPortfolio();
 
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may simulate paper executions.");
         paperOrderService.enforceNotAmbiguous(order);

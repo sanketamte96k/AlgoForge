@@ -1,208 +1,253 @@
-import {
-  AlertTriangle,
-  Play,
-  RotateCcw,
-  Square,
-} from 'lucide-react'
-import {
-  BACKTEST_TIMEFRAMES,
-  collectConfigWarnings,
-  RISK_PROFILE_PRESETS,
-} from '../../services/mockBacktestingData'
-import { DEMO_STRATEGIES_CATALOG } from '../../services/mockStrategiesData'
+import { Play, ShieldAlert, SlidersHorizontal, Workflow } from 'lucide-react'
+import { useState } from 'react'
 import type {
-  BacktestConfig,
-  BacktestDirection,
-  BacktestExecutionStatus,
-  BacktestInstrument,
-  BacktestTimeframe,
-  RiskProfileName,
-} from '../../types/backtesting'
-import { StatusIndicator } from '../StatusIndicator'
+  BacktestExecutionTiming,
+  BacktestIncompleteDataPolicy,
+  BacktestRunMode,
+  CreateBacktestRunRequest,
+  CreateWalkForwardRequest,
+  StrategyResponse,
+  StrategyVersionResponse,
+} from '../../types/backendDomain'
 
-interface BacktestConfigPanelProps {
-  config: BacktestConfig
-  executionStatus: BacktestExecutionStatus
-  progressPct: number
-  onChangeConfig: (next: BacktestConfig) => void
-  onRunBacktest: () => void
-  onCancelBacktest: () => void
-  onResetConfig: () => void
+export interface BacktestStrategyVersionOption {
+  strategy: StrategyResponse
+  version: StrategyVersionResponse
 }
 
-const STATUS_TONE: Record<
-  BacktestExecutionStatus,
-  'neutral' | 'accent' | 'success' | 'danger' | 'warning'
-> = {
-  Idle: 'neutral',
-  Running: 'accent',
-  Completed: 'success',
-  Failed: 'danger',
-  Cancelled: 'warning',
+const SUPPORTED_INSTRUMENTS = [
+  { symbol: 'BTCUSD', label: 'BTC / BTCUSD' },
+  { symbol: 'ETHUSD', label: 'ETH / ETHUSD' },
+  { symbol: 'PAXGUSD', label: 'PAXG / PAXGUSD' },
+] as const
+
+const SUPPORTED_TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const
+
+interface BacktestConfigPanelProps {
+  versionOptions: BacktestStrategyVersionOption[]
+  selectedVersionUuid: string
+  onSelectVersion: (uuid: string) => void
+  canExecute: boolean
+  submitting: boolean
+  onRunBacktest: (request: CreateBacktestRunRequest) => Promise<void>
+  onRunWalkForward: (request: CreateWalkForwardRequest) => Promise<void>
+}
+
+function defaultDateRange(): { startDate: string; endDate: string } {
+  const end = new Date()
+  const start = new Date(end.getTime() - 30 * 24 * 60 * 60 * 1000)
+  return {
+    startDate: start.toISOString().slice(0, 10),
+    endDate: end.toISOString().slice(0, 10),
+  }
 }
 
 export function BacktestConfigPanel({
-  config,
-  executionStatus,
-  progressPct,
-  onChangeConfig,
+  versionOptions,
+  selectedVersionUuid,
+  onSelectVersion,
+  canExecute,
+  submitting,
   onRunBacktest,
-  onCancelBacktest,
-  onResetConfig,
+  onRunWalkForward,
 }: BacktestConfigPanelProps) {
-  const warnings = collectConfigWarnings(config)
-  const isRunning = executionStatus === 'Running'
+  const defaults = defaultDateRange()
+  const [instruments, setInstruments] = useState<string[]>(['BTCUSD'])
+  const [timeframe, setTimeframe] = useState<string>('1h')
+  const [startDate, setStartDate] = useState<string>(defaults.startDate)
+  const [endDate, setEndDate] = useState<string>(defaults.endDate)
+  const [initialCapital, setInitialCapital] = useState<string>('10000')
+  const [runMode, setRunMode] = useState<BacktestRunMode>('FULL')
+  const [executionTiming, setExecutionTiming] = useState<BacktestExecutionTiming>('NEXT_BAR_OPEN')
+  const [incompleteDataPolicy, setIncompleteDataPolicy] =
+    useState<BacktestIncompleteDataPolicy>('MARK_DEGRADED')
+  const [showAdvanced, setShowAdvanced] = useState(false)
 
-  const handleStrategyChange = (strategyId: string) => {
-    const found = DEMO_STRATEGIES_CATALOG.find((s) => s.id === strategyId)
-    if (!found) return
-    onChangeConfig({
-      ...config,
-      strategyId: found.id,
-      strategyLabel: found.name,
-      version: found.version,
-      instrument: found.instrument,
-      direction: found.direction,
+  // Cost & risk controls matching Python simulator + backend caps
+  const [makerFeeBps, setMakerFeeBps] = useState<string>('2')
+  const [takerFeeBps, setTakerFeeBps] = useState<string>('5')
+  const [slippageBps, setSlippageBps] = useState<string>('3')
+  const [includeFunding, setIncludeFunding] = useState<boolean>(true)
+  const [riskPerTradePct, setRiskPerTradePct] = useState<string>('0.5')
+  const [maxDailyLossPct, setMaxDailyLossPct] = useState<string>('2.0')
+  const [emergencyLossPct, setEmergencyLossPct] = useState<string>('3.0')
+  const [maxDrawdownPct, setMaxDrawdownPct] = useState<string>('8.0')
+  const [maxLeverage, setMaxLeverage] = useState<string>('5')
+
+  // Walk-forward controls
+  const [foldCount, setFoldCount] = useState<string>('3')
+  const [inSampleDays, setInSampleDays] = useState<string>('20')
+  const [outOfSampleDays, setOutOfSampleDays] = useState<string>('10')
+  const [splitMethod, setSplitMethod] = useState<'ROLLING' | 'ANCHORED'>('ROLLING')
+  const [validationNote, setValidationNote] = useState<string | null>(null)
+
+  const selectedOption = versionOptions.find(
+    (opt) => opt.version.externalUuid === selectedVersionUuid,
+  )
+  const selectedIsImmutable = Boolean(selectedOption?.version.immutable)
+
+  const toggleInstrument = (symbol: string) => {
+    setInstruments((prev) => {
+      if (prev.includes(symbol)) {
+        return prev.length > 1 ? prev.filter((item) => item !== symbol) : prev
+      }
+      return [...prev, symbol]
     })
   }
 
-  const handleProfileSelect = (profile: RiskProfileName) => {
-    if (profile === 'Custom') {
-      onChangeConfig({ ...config, riskProfile: 'Custom' })
+  const handleSubmitBacktest = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setValidationNote(null)
+    if (!selectedVersionUuid) {
+      setValidationNote('Select an immutable strategy version first.')
       return
     }
-    const preset = RISK_PROFILE_PRESETS[profile]
-    onChangeConfig({
-      ...config,
-      riskProfile: profile,
-      leverage: preset.leverage,
-      riskPerTradePct: preset.riskPerTradePct,
-      dailyLossLimitPct: preset.dailyLossLimitPct,
-      maxDrawdownLimitPct: preset.maxDrawdownLimitPct,
+    if (!selectedIsImmutable) {
+      setValidationNote(
+        'Selected strategy version is still mutable. Lock an immutable version in Strategies before running backtests.',
+      )
+      return
+    }
+    if (!startDate || !endDate || startDate >= endDate) {
+      setValidationNote('End date must be strictly after start date.')
+      return
+    }
+
+    await onRunBacktest({
+      strategyVersionUuid: selectedVersionUuid,
+      instruments,
+      timeframe,
+      startDateUtc: `${startDate}T00:00:00Z`,
+      endDateUtc: `${endDate}T23:59:59Z`,
+      initialCapital: Number(initialCapital) || 10000,
+      settlementCurrency: 'INR',
+      runMode,
+      executionTiming,
+      sameBarConflictPolicy: 'CONSERVATIVE_STOP_FIRST',
+      incompleteDataPolicy,
+      makerFeeBps: Number(makerFeeBps) || 0,
+      takerFeeBps: Number(takerFeeBps) || 0,
+      slippageBps: Number(slippageBps) || 0,
+      includeFunding,
+      feeScheduleAvailable: true,
+      riskPerTradePct: Number(riskPerTradePct) || 0.5,
+      maxDailyLossPct: Number(maxDailyLossPct) || 2.0,
+      emergencyLossPct: Number(emergencyLossPct) || 3.0,
+      maxDrawdownPct: Number(maxDrawdownPct) || 8.0,
+      maxLeverage: Number(maxLeverage) || 5,
+      autoExecute: true,
     })
   }
 
-  const updateRiskField = (
-    field:
-      | 'leverage'
-      | 'riskPerTradePct'
-      | 'dailyLossLimitPct'
-      | 'maxDrawdownLimitPct',
-    value: number,
-  ) => {
-    onChangeConfig({
-      ...config,
-      riskProfile: 'Custom',
-      [field]: value,
+  const handleSubmitWalkForward = async () => {
+    setValidationNote(null)
+    if (!selectedVersionUuid || !selectedIsImmutable) {
+      setValidationNote(
+        'Walk-forward validation requires a locked immutable strategy version.',
+      )
+      return
+    }
+    if (!startDate) {
+      setValidationNote('Provide a start date for walk-forward evaluation.')
+      return
+    }
+    await onRunWalkForward({
+      strategyVersionUuid: selectedVersionUuid,
+      instruments,
+      timeframe,
+      splitMethod,
+      foldCount: Math.max(2, Math.min(12, Number(foldCount) || 3)),
+      inSampleDays: Math.max(1, Number(inSampleDays) || 20),
+      outOfSampleDays: Math.max(1, Number(outOfSampleDays) || 10),
+      startDateUtc: `${startDate}T00:00:00Z`,
+      initialCapital: Number(initialCapital) || 10000,
+      makerFeeBps: Number(makerFeeBps) || 0,
+      takerFeeBps: Number(takerFeeBps) || 0,
+      slippageBps: Number(slippageBps) || 0,
+      riskPerTradePct: Number(riskPerTradePct) || 0.5,
+      maxLeverage: Number(maxLeverage) || 5,
     })
   }
 
   return (
-    <section className="rounded-xl border border-[#252c38] bg-[#13171e] p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#252c38] pb-3.5">
+    <form
+      onSubmit={handleSubmitBacktest}
+      noValidate
+      className="rounded-xl border border-[#252c38] bg-[#13171e] p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#252c38] pb-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-slate-100">
-              Backtest Configuration & Runner
-            </h2>
-            <span className="rounded border border-[#9fe870]/25 bg-[#9fe870]/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#9fe870]">
-              SIMULATED DEMO DATA
-            </span>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-100">
+            Hybrid Backtest & Walk-Forward Configuration
+          </h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Configure strategy, risk profile, and simulated transaction costs for frontend backtest preview.
+            Research &amp; simulation only · Closed historical candles (UTC → IST) · Delta India
+            contract specs · Zero live/paper side effects
           </p>
         </div>
-
-        <div className="flex items-center gap-2">
-          <StatusIndicator
-            label="Runner"
-            value={executionStatus}
-            tone={STATUS_TONE[executionStatus]}
-            pulse={isRunning}
-          />
-          <button
-            type="button"
-            onClick={onResetConfig}
-            disabled={isRunning}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#252c38] bg-[#181d26] px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((prev) => !prev)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#252c38] bg-[#181d26] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-[#323c4c] hover:text-slate-100"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5 text-[#9fe870]" aria-hidden="true" />
+          {showAdvanced ? 'Hide Costs, Risk & WF' : 'Costs, Risk & Walk-Forward'}
+        </button>
       </div>
 
-      {/* Strategy, Instrument, Direction, Timeframe, Dates */}
-      <div className="mt-4 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
-        <label className="space-y-1 sm:col-span-2">
-          <span className="font-medium text-slate-300">Saved Strategy & Version</span>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-slate-300">Strategy Version (Immutable)</span>
           <select
-            value={config.strategyId}
-            onChange={(e) => handleStrategyChange(e.target.value)}
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
+            value={selectedVersionUuid}
+            onChange={(e) => onSelectVersion(e.target.value)}
+            className="rounded-lg border border-[#252c38] bg-[#0b0d12] px-2.5 py-2 text-xs text-slate-100 focus:border-[#9fe870] focus:outline-none"
           >
-            {DEMO_STRATEGIES_CATALOG.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.version})
-              </option>
-            ))}
+            {versionOptions.length === 0 ? (
+              <option value="">No strategy versions found</option>
+            ) : (
+              versionOptions.map(({ strategy, version }) => (
+                <option key={version.externalUuid} value={version.externalUuid}>
+                  {strategy.name} · v{version.versionSemver} (
+                  {version.immutable ? version.lifecycleState : 'MUTABLE DRAFT'})
+                </option>
+              ))
+            )}
           </select>
         </label>
 
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">Instrument</span>
-          <select
-            value={config.instrument}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                instrument: e.target.value as BacktestInstrument,
-              })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
-          >
-            <option value="BTC">BTC</option>
-            <option value="ETH">ETH</option>
-            <option value="PAXG">PAXG</option>
-          </select>
-        </label>
+        <div className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-slate-300">Instruments (Approved Set)</span>
+          <div className="flex flex-wrap gap-1.5">
+            {SUPPORTED_INSTRUMENTS.map((inst) => {
+              const active = instruments.includes(inst.symbol)
+              return (
+                <button
+                  key={inst.symbol}
+                  type="button"
+                  onClick={() => toggleInstrument(inst.symbol)}
+                  aria-pressed={active}
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'border-[#9fe870]/60 bg-[#9fe870]/15 text-[#9fe870]'
+                      : 'border-[#252c38] bg-[#0b0d12] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {inst.symbol}
+                </button>
+              )
+            })}
+          </div>
+        </div>
 
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">Direction</span>
-          <select
-            value={config.direction}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                direction: e.target.value as BacktestDirection,
-              })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
-          >
-            <option value="Both">Both</option>
-            <option value="Long">Long</option>
-            <option value="Short">Short</option>
-          </select>
-        </label>
-
-        <label className="space-y-1">
+        <label className="flex flex-col gap-1 text-xs">
           <span className="font-medium text-slate-300">Timeframe</span>
           <select
-            value={config.timeframe}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                timeframe: e.target.value as BacktestTimeframe,
-              })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
+            value={timeframe}
+            onChange={(e) => setTimeframe(e.target.value)}
+            className="rounded-lg border border-[#252c38] bg-[#0b0d12] px-2.5 py-2 text-xs text-slate-100 focus:border-[#9fe870] focus:outline-none"
           >
-            {BACKTEST_TIMEFRAMES.map((tf) => (
+            {SUPPORTED_TIMEFRAMES.map((tf) => (
               <option key={tf} value={tf}>
                 {tf}
               </option>
@@ -210,270 +255,271 @@ export function BacktestConfigPanel({
           </select>
         </label>
 
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">Initial Capital ($)</span>
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-slate-300">Virtual Capital (INR)</span>
           <input
             type="number"
-            min={0}
-            step={1000}
-            value={config.initialCapital}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                initialCapital: Number(e.target.value),
-              })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
+            min={1}
+            step="100"
+            value={initialCapital}
+            onChange={(e) => setInitialCapital(e.target.value)}
+            className="rounded-lg border border-[#252c38] bg-[#0b0d12] px-2.5 py-2 text-xs text-slate-100 focus:border-[#9fe870] focus:outline-none"
           />
         </label>
-      </div>
 
-      {/* Dates & Friction Costs */}
-      <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-5">
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">Start Date</span>
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-slate-300">Start Date (UTC)</span>
           <input
             type="date"
-            value={config.startDate}
-            onChange={(e) =>
-              onChangeConfig({ ...config, startDate: e.target.value })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            className="rounded-lg border border-[#252c38] bg-[#0b0d12] px-2.5 py-2 text-xs text-slate-100 focus:border-[#9fe870] focus:outline-none"
           />
         </label>
 
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">End Date</span>
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-slate-300">End Date (UTC)</span>
           <input
             type="date"
-            value={config.endDate}
-            onChange={(e) =>
-              onChangeConfig({ ...config, endDate: e.target.value })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            className="rounded-lg border border-[#252c38] bg-[#0b0d12] px-2.5 py-2 text-xs text-slate-100 focus:border-[#9fe870] focus:outline-none"
           />
         </label>
 
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">Trading Fees (bps)</span>
-          <input
-            type="number"
-            min={0}
-            max={100}
-            step={0.5}
-            value={config.tradingFeeBps}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                tradingFeeBps: Number(e.target.value),
-              })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
-          />
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-slate-300">Fill Timing Assumption</span>
+          <select
+            value={executionTiming}
+            onChange={(e) => setExecutionTiming(e.target.value as BacktestExecutionTiming)}
+            className="rounded-lg border border-[#252c38] bg-[#0b0d12] px-2.5 py-2 text-xs text-slate-100 focus:border-[#9fe870] focus:outline-none"
+          >
+            <option value="NEXT_BAR_OPEN">NEXT_BAR_OPEN (Leakage-Free Default)</option>
+            <option value="SIGNAL_BAR_CLOSE">SIGNAL_BAR_CLOSE</option>
+          </select>
         </label>
 
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">Slippage (bps)</span>
-          <input
-            type="number"
-            min={0}
-            max={100}
-            step={0.5}
-            value={config.slippageBps}
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-slate-300">Incomplete Candle Policy</span>
+          <select
+            value={incompleteDataPolicy}
             onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                slippageBps: Number(e.target.value),
-              })
+              setIncompleteDataPolicy(e.target.value as BacktestIncompleteDataPolicy)
             }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
-          />
-        </label>
-
-        <label className="space-y-1">
-          <span className="font-medium text-slate-300">Funding (bps / day)</span>
-          <input
-            type="number"
-            min={0}
-            max={50}
-            step={0.5}
-            value={config.fundingCostBpsPerDay}
-            onChange={(e) =>
-              onChangeConfig({
-                ...config,
-                fundingCostBpsPerDay: Number(e.target.value),
-              })
-            }
-            disabled={isRunning}
-            className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-3 py-2 font-mono text-slate-100 outline-none focus:border-[#9fe870] disabled:opacity-60"
-          />
+            className="rounded-lg border border-[#252c38] bg-[#0b0d12] px-2.5 py-2 text-xs text-slate-100 focus:border-[#9fe870] focus:outline-none"
+          >
+            <option value="MARK_DEGRADED">MARK_DEGRADED (Flag Missing Intervals)</option>
+            <option value="REJECT">REJECT (Fail Closed on Gaps)</option>
+          </select>
         </label>
       </div>
 
-      {/* Risk Profiles & Custom Controls */}
-      <div className="mt-4 rounded-xl border border-[#252c38] bg-[#181d26] p-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Risk Profile Comparison Preset
-            </h3>
-            <p className="mt-0.5 text-[11px] text-slate-400">
-              {config.riskProfile === 'Custom'
-                ? 'Custom risk parameters active.'
-                : RISK_PROFILE_PRESETS[config.riskProfile].summary}
-            </p>
+      {showAdvanced && (
+        <div className="mt-4 space-y-3 rounded-lg border border-[#252c38] bg-[#0b0d12]/70 p-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Run Mode</span>
+              <select
+                value={runMode}
+                onChange={(e) => setRunMode(e.target.value as BacktestRunMode)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              >
+                <option value="FULL">FULL</option>
+                <option value="IN_SAMPLE">IN_SAMPLE</option>
+                <option value="OUT_OF_SAMPLE">OUT_OF_SAMPLE</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Maker Fee (bps)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                value={makerFeeBps}
+                onChange={(e) => setMakerFeeBps(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Taker Fee (bps)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                value={takerFeeBps}
+                onChange={(e) => setTakerFeeBps(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Slippage (bps)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                value={slippageBps}
+                onChange={(e) => setSlippageBps(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex items-center gap-2 pt-4 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={includeFunding}
+                onChange={(e) => setIncludeFunding(e.target.checked)}
+                className="accent-[#9fe870]"
+              />
+              Apply 8h Funding Schedule
+            </label>
           </div>
 
-          <div className="flex flex-wrap gap-1.5 text-xs">
-            {(['Conservative', 'Balanced', 'Aggressive', 'Custom'] as RiskProfileName[]).map(
-              (profile) => (
-                <button
-                  key={profile}
-                  type="button"
-                  disabled={isRunning}
-                  onClick={() => handleProfileSelect(profile)}
-                  className={`rounded-lg border px-3 py-1.5 font-medium transition-colors ${
-                    config.riskProfile === profile
-                      ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-                      : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-                  } disabled:opacity-60`}
-                >
-                  {profile}
-                </button>
-              ),
-            )}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Risk / Trade (%)</span>
+              <input
+                type="number"
+                step="0.1"
+                min={0.01}
+                value={riskPerTradePct}
+                onChange={(e) => setRiskPerTradePct(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">IST Daily Loss Lock (%)</span>
+              <input
+                type="number"
+                step="0.1"
+                min={0.1}
+                value={maxDailyLossPct}
+                onChange={(e) => setMaxDailyLossPct(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Emergency Loss Halt (%)</span>
+              <input
+                type="number"
+                step="0.1"
+                min={0.1}
+                value={emergencyLossPct}
+                onChange={(e) => setEmergencyLossPct(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Max Drawdown Halt (%)</span>
+              <input
+                type="number"
+                step="0.1"
+                min={0.1}
+                value={maxDrawdownPct}
+                onChange={(e) => setMaxDrawdownPct(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Max Leverage (x)</span>
+              <input
+                type="number"
+                step="1"
+                min={1}
+                max={50}
+                value={maxLeverage}
+                onChange={(e) => setMaxLeverage(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
           </div>
-        </div>
 
-        <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-          <label className="space-y-1">
-            <span className="text-slate-400">Leverage (x)</span>
-            <input
-              type="number"
-              min={0.5}
-              max={10}
-              step={0.5}
-              value={config.leverage}
-              disabled={isRunning}
-              onChange={(e) => updateRiskField('leverage', Number(e.target.value))}
-              className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-[#9fe870]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-slate-400">Risk per Trade (%)</span>
-            <input
-              type="number"
-              min={0.1}
-              max={10}
-              step={0.1}
-              value={config.riskPerTradePct}
-              disabled={isRunning}
-              onChange={(e) =>
-                updateRiskField('riskPerTradePct', Number(e.target.value))
-              }
-              className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-[#9fe870]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-slate-400">Daily Loss Limit (%)</span>
-            <input
-              type="number"
-              min={0.2}
-              max={25}
-              step={0.2}
-              value={config.dailyLossLimitPct}
-              disabled={isRunning}
-              onChange={(e) =>
-                updateRiskField('dailyLossLimitPct', Number(e.target.value))
-              }
-              className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-[#9fe870]"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-slate-400">Max Drawdown Limit (%)</span>
-            <input
-              type="number"
-              min={1}
-              max={50}
-              step={0.5}
-              value={config.maxDrawdownLimitPct}
-              disabled={isRunning}
-              onChange={(e) =>
-                updateRiskField('maxDrawdownLimitPct', Number(e.target.value))
-              }
-              className="w-full rounded-lg border border-[#252c38] bg-[#0b0d10] px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-[#9fe870]"
-            />
-          </label>
-        </div>
-      </div>
-
-      {/* Validation Warnings */}
-      {warnings.length > 0 && (
-        <div className="mt-4 rounded-lg border border-amber-500/25 bg-amber-500/8 px-3.5 py-2.5 text-xs text-amber-200">
-          <div className="flex items-center gap-2 font-semibold text-amber-300">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span>Simulation Validation Notices ({warnings.length})</span>
+          <div className="grid gap-3 border-t border-[#252c38] pt-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">WF Split Method</span>
+              <select
+                value={splitMethod}
+                onChange={(e) => setSplitMethod(e.target.value as 'ROLLING' | 'ANCHORED')}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              >
+                <option value="ROLLING">ROLLING</option>
+                <option value="ANCHORED">ANCHORED</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">WF Folds (2–12)</span>
+              <input
+                type="number"
+                min={2}
+                max={12}
+                value={foldCount}
+                onChange={(e) => setFoldCount(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">In-Sample Days / Fold</span>
+              <input
+                type="number"
+                min={1}
+                value={inSampleDays}
+                onChange={(e) => setInSampleDays(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-slate-400">Out-of-Sample Days / Fold</span>
+              <input
+                type="number"
+                min={1}
+                value={outOfSampleDays}
+                onChange={(e) => setOutOfSampleDays(e.target.value)}
+                className="rounded border border-[#252c38] bg-[#13171e] px-2 py-1.5 text-xs text-slate-100"
+              />
+            </label>
           </div>
-          <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[11px] text-amber-100/80">
-            {warnings.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
         </div>
       )}
 
-      {/* Progress Bar & Runner Actions */}
-      <div className="mt-4 flex flex-col gap-3 border-t border-[#252c38] pt-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex-1 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>
-              {isRunning
-                ? 'Running frontend simulation preview...'
-                : `Runner status: ${executionStatus} (SIMULATED DEMO DATA)`}
-            </span>
-            <span className="tabular-nums font-mono">{progressPct}%</span>
-          </div>
-          <div className="h-2 w-full overflow-hidden rounded-full border border-[#252c38] bg-[#0b0d10]">
-            <div
-              className={`h-full transition-all duration-150 ${
-                executionStatus === 'Failed'
-                  ? 'bg-[#ef4444]'
-                  : executionStatus === 'Cancelled'
-                    ? 'bg-amber-400'
-                    : 'bg-[#9fe870]'
-              }`}
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
+      {!selectedIsImmutable && selectedVersionUuid && (
+        <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            This version is currently a mutable draft (`isImmutable=false`). Only locked
+            immutable strategy versions can be backtested for reproducibility.
+          </span>
         </div>
+      )}
 
-        <div className="flex items-center gap-2">
-          {isRunning && (
-            <button
-              type="button"
-              onClick={onCancelBacktest}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#ef4444]/40 bg-[#ef4444]/15 px-3.5 py-2 text-xs font-semibold text-[#fca5a5] hover:bg-[#ef4444]/25"
-            >
-              <Square className="h-3.5 w-3.5" aria-hidden="true" />
-              Cancel
-            </button>
-          )}
+      {validationNote && (
+        <div className="mt-3 rounded-lg border border-[#ef4444]/35 bg-[#ef4444]/10 px-3 py-2 text-xs text-[#fca5a5]">
+          {validationNote}
+        </div>
+      )}
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#252c38] pt-3">
+        <span className="text-[11px] text-slate-400">
+          Conflict policy: <span className="text-slate-200">CONSERVATIVE_STOP_FIRST</span> · Same-bar
+          SL wins over TP
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={isRunning}
-            onClick={onRunBacktest}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#9fe870] px-4 py-2 text-xs font-semibold text-[#0b0d10] transition-colors hover:bg-[#b5f28d] disabled:opacity-50"
+            disabled={!canExecute || submitting || !selectedIsImmutable}
+            onClick={() => void handleSubmitWalkForward()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#252c38] bg-[#181d26] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-[#323c4c] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Workflow className="h-3.5 w-3.5 text-[#9fe870]" aria-hidden="true" />
+            Run Walk-Forward
+          </button>
+          <button
+            type="submit"
+            disabled={!canExecute || submitting || !selectedIsImmutable}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#9fe870] px-3.5 py-1.5 text-xs font-semibold text-[#0b0d12] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            {isRunning ? 'Simulating...' : 'Run Backtest'}
+            {submitting ? 'Running Simulation...' : 'Run Hybrid Backtest'}
           </button>
         </div>
       </div>
-    </section>
+    </form>
   )
 }

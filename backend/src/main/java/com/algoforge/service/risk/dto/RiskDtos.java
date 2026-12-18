@@ -402,6 +402,13 @@ public final class RiskDtos {
     ) {
     }
 
+    /**
+     * Request to clear an active emergency stop lock.
+     *
+     * <p>Note: {@code exposureReconciled} is deprecated and ignored by the server;
+     * {@code EmergencyStopService} authoritatively verifies persisted reconciliation and
+     * emergency-close completion records server-side before clearing any lock.
+     */
     public record ResetEmergencyStopRequest(
         Boolean clearanceConfirmed,
         Boolean exposureReconciled,

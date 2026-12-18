@@ -1,333 +1,190 @@
 import {
   Activity,
-  BookmarkCheck,
   Database,
   FlaskConical,
-  GitCompare,
-  Info,
-  Layers,
-  LineChart,
+  RefreshCw,
+  XCircle,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { LoadingFallback } from '../components/LoadingFallback'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChartCard } from '../components/ChartCard'
+import { DataStateBanner } from '../components/DataStateBanner'
+import { classifyApiError, type DataViewState } from '../utils/apiErrors'
 import { MetricCard } from '../components/MetricCard'
 import { PageHeader } from '../components/PageHeader'
-import { StatusIndicator } from '../components/StatusIndicator'
-import { SavedExperimentsPanel } from '../components/research/SavedExperimentsPanel'
-import {
-  StrategyResearchForm,
-  type ResearchFormPayload,
-} from '../components/research/StrategyResearchForm'
-import {
-  buildSimulatedExperimentMetrics,
-  DEMO_RESEARCH_EXPERIMENTS,
-} from '../services/mockResearchData'
-import type { ResearchExperiment } from '../types/research'
-import { scrollMainToTop } from '../utils/scroll'
+import { useDemoAuth } from '../context/demoAuth'
+import { researchApi } from '../services/researchApi'
+import type {
+  AsyncJobStatus,
+  ResearchExperimentResponse,
+  ResearchWorkspaceResponse,
+} from '../types/backendDomain'
+import { formatNotificationTimestampIst } from '../utils/formatters'
 
-const IndicatorAnalysisPanel = lazy(() =>
-  import('../components/research/IndicatorAnalysisPanel').then((m) => ({
-    default: m.IndicatorAnalysisPanel,
-  })),
-)
-const ExperimentComparisonPanel = lazy(() =>
-  import('../components/research/ExperimentComparisonPanel').then((m) => ({
-    default: m.ExperimentComparisonPanel,
-  })),
-)
-const HistoricalDataPanel = lazy(() =>
-  import('../components/research/HistoricalDataPanel').then((m) => ({
-    default: m.HistoricalDataPanel,
-  })),
-)
+type ResearchTab = 'experiments' | 'data'
 
-type ResearchTab = 'research' | 'indicators' | 'compare' | 'data'
-
-function bumpMinorVersion(version: string): string {
-  const match = /^v(\d+)\.(\d+)$/.exec(version.trim())
-  if (!match) return `${version}.1`
-  const major = Number(match[1])
-  const minor = Number(match[2]) + 1
-  return `v${major}.${minor}`
-}
-
-function getTodayDateString(): string {
-  return new Date().toISOString().slice(0, 10)
+const STATUS_BADGE: Record<AsyncJobStatus, string> = {
+  QUEUED: 'border-amber-500/35 bg-amber-500/12 text-amber-300',
+  RUNNING: 'border-sky-500/35 bg-sky-500/12 text-sky-300',
+  COMPLETED: 'border-[#22c55e]/35 bg-[#22c55e]/12 text-[#4ade80]',
+  FAILED: 'border-[#ef4444]/35 bg-[#ef4444]/15 text-[#f87171]',
+  CANCELLED: 'border-slate-600 bg-slate-800 text-slate-300',
 }
 
 export function ResearchLabPage() {
-  const [activeTab, setActiveTab] = useState<ResearchTab>('research')
-  const [experiments, setExperiments] = useState<ResearchExperiment[]>(
-    DEMO_RESEARCH_EXPERIMENTS,
-  )
-  const [editingExperiment, setEditingExperiment] =
-    useState<ResearchExperiment | null>(null)
-  const [compareIds, setCompareIds] = useState<string[]>([
-    DEMO_RESEARCH_EXPERIMENTS[0].id,
-    DEMO_RESEARCH_EXPERIMENTS[1].id,
-    DEMO_RESEARCH_EXPERIMENTS[2].id,
-  ])
-  const [savedNotice, setSavedNotice] = useState<string | null>(null)
-  const noticeTimerRef = useRef<number | null>(null)
+  const { hasBackendSession, hasPermission } = useDemoAuth()
+  const canRead = hasBackendSession && hasPermission('RESEARCH_READ')
+  const canWrite = hasBackendSession && hasPermission('RESEARCH_WRITE')
 
-  useEffect(() => {
-    return () => {
-      if (noticeTimerRef.current !== null) {
-        window.clearTimeout(noticeTimerRef.current)
-      }
+  const [activeTab, setActiveTab] = useState<ResearchTab>('experiments')
+  const [viewState, setViewState] = useState<DataViewState>('loading')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [workspace, setWorkspace] = useState<ResearchWorkspaceResponse | null>(null)
+  const [experiments, setExperiments] = useState<ResearchExperimentResponse[]>([])
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const requestSeqRef = useRef(0)
+
+  const loadResearch = useCallback(async () => {
+    if (!hasBackendSession) {
+      setViewState('unauthenticated')
+      setErrorMessage('Sign in with a backend account to load your research workspace and experiments.')
+      return
     }
-  }, [])
-
-  const showNotice = (msg: string) => {
-    setSavedNotice(msg)
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current)
-    }
-    noticeTimerRef.current = window.setTimeout(() => setSavedNotice(null), 3500)
-  }
-
-  const summary = useMemo(() => {
-    const total = experiments.length
-    const saved = experiments.filter((e) => e.status !== 'Archived').length
-    const strategiesUnderResearch = new Set(
-      experiments.map((e) => e.strategyType),
-    ).size
-    const latest = experiments[0]
-    return {
-      total,
-      saved,
-      strategiesUnderResearch,
-      latestStatus: latest ? `${latest.status} (Demo)` : 'None',
-      latestName: latest ? `${latest.name} • ${latest.version}` : 'No runs',
-    }
-  }, [experiments])
-
-  const handleSaveExperiment = (payload: ResearchFormPayload) => {
-    const sim = buildSimulatedExperimentMetrics(
-      payload.instrument,
-      payload.timeframe,
-      payload.indicators,
-    )
-    const today = getTodayDateString()
-
-    if (editingExperiment) {
-      const nextVersion = bumpMinorVersion(editingExperiment.version)
-      setExperiments((prev) =>
-        prev.map((exp) => {
-          if (exp.id !== editingExperiment.id) return exp
-          return {
-            ...exp,
-            name: payload.name,
-            instrument: payload.instrument,
-            direction: payload.direction,
-            timeframe: payload.timeframe,
-            strategyType: payload.strategyType,
-            entryConditions: payload.entryConditions,
-            exitConditions: payload.exitConditions,
-            indicators: payload.indicators,
-            parameters: payload.parameters,
-            status: 'Testing',
-            version: nextVersion,
-            ...sim,
-            versionHistory: [
-              {
-                version: nextVersion,
-                updatedAt: today,
-                summary: `Updated ${payload.strategyType} (${payload.instrument} ${payload.timeframe})`,
-                netPnl: sim.netPnl,
-              },
-              ...exp.versionHistory,
-            ],
-          }
-        }),
-      )
-      setEditingExperiment(null)
-      showNotice(`Updated "${payload.name}" to ${nextVersion} in local DEMO state.`)
+    if (!canRead) {
+      setViewState('unauthorized')
+      setErrorMessage('Missing RESEARCH_READ permission.')
       return
     }
 
-    const newExp: ResearchExperiment = {
-      id: `exp-${Date.now()}`,
-      name: payload.name,
-      strategyType: payload.strategyType,
-      instrument: payload.instrument,
-      direction: payload.direction,
-      timeframe: payload.timeframe,
-      entryConditions: payload.entryConditions,
-      exitConditions: payload.exitConditions,
-      indicators: payload.indicators,
-      parameters: payload.parameters,
-      createdDate: today,
-      status: 'Testing',
-      version: 'v1.0',
-      ...sim,
-      notes: [],
-      versionHistory: [
-        {
-          version: 'v1.0',
-          updatedAt: today,
-          summary: `Initial simulated research configuration (${payload.instrument} ${payload.timeframe})`,
-          netPnl: sim.netPnl,
-        },
-      ],
+    const seq = ++requestSeqRef.current
+    setViewState('loading')
+    setActionError(null)
+    try {
+      const [ws, expPage] = await Promise.all([
+        researchApi.getMyWorkspace(),
+        researchApi.listExperiments({ page: 0, size: 50 }),
+      ])
+      if (seq !== requestSeqRef.current) return
+      setWorkspace(ws)
+      setExperiments(expPage.items)
+      setViewState(expPage.items.length === 0 ? 'empty' : 'ready')
+      if (expPage.items.length === 0) {
+        setErrorMessage('No persisted research experiments found in your workspace.')
+      }
+    } catch (error) {
+      if (seq !== requestSeqRef.current) return
+      const classified = classifyApiError(error)
+      setViewState(classified.state)
+      setErrorMessage(classified.message)
     }
+  }, [hasBackendSession, canRead])
 
-    setExperiments((prev) => [newExp, ...prev])
-    setCompareIds((prev) => [newExp.id, ...prev.slice(0, 3)])
-    showNotice(`Saved "${payload.name}" to Saved Research Experiments (DEMO DATA).`)
-  }
-
-  const handleDeleteExperiment = (id: string) => {
-    setExperiments((prev) => prev.filter((exp) => exp.id !== id))
-    setCompareIds((prev) => prev.filter((item) => item !== id))
-    if (editingExperiment?.id === id) {
-      setEditingExperiment(null)
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadResearch()
+      }
+    })
+    return () => {
+      cancelled = true
     }
-  }
+  }, [loadResearch])
 
-  const handleEditExperiment = (experiment: ResearchExperiment) => {
-    setEditingExperiment(experiment)
-    setActiveTab('research')
-    scrollMainToTop()
-  }
-
-  const handleToggleCompare = (id: string) => {
-    setCompareIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    )
-  }
-
-  const handleAddNote = (experimentId: string, content: string) => {
-    const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 16)
-    setExperiments((prev) =>
-      prev.map((exp) => {
-        if (exp.id !== experimentId) return exp
-        return {
-          ...exp,
-          notes: [
-            {
-              id: `note-${Date.now()}`,
-              createdAt: timestamp,
-              author: 'Research Sandbox',
-              content,
-            },
-            ...exp.notes,
-          ],
-        }
-      }),
-    )
+  const handleCancelExperiment = async (experimentUuid: string) => {
+    if (!canWrite) return
+    setActionError(null)
+    try {
+      await researchApi.cancelExperiment(experimentUuid, 'Cancelled by user from Research Lab UI')
+      await loadResearch()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    }
   }
 
   return (
     <div className="space-y-4 sm:space-y-5">
       <PageHeader
         title="Research Lab"
-        description="Design strategy hypotheses, analyze technical indicators, inspect simulated data inventory, and compare experiments."
-        badge="DEMO DATA"
+        description="Persisted research workspace, quantitative experiments, and async execution statuses."
+        badge="RESEARCH SERVICE"
         actions={
-          <StatusIndicator
-            label="Research Engine"
-            value="Local Sandbox"
-            tone="accent"
-          />
+          <button
+            type="button"
+            disabled={!canRead}
+            onClick={() => void loadResearch()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#252c38] bg-[#13171e] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-[#323c4c] disabled:opacity-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
+          </button>
         }
       />
 
-      <div className="flex items-center gap-2 rounded-lg border border-[#252c38] bg-[#13171e] px-3.5 py-2 text-xs text-slate-400">
-        <Info className="h-3.5 w-3.5 shrink-0 text-[#9fe870]" aria-hidden="true" />
-        <span>
-          Simulated DEMO DATA only. No external APIs, exchange connections, real historical downloads, or live execution are active.
-        </span>
-      </div>
+      {viewState !== 'ready' && (
+        <DataStateBanner
+          state={viewState}
+          title={
+            viewState === 'empty'
+              ? 'No Research Experiments Persisted'
+              : viewState === 'unauthenticated'
+                ? 'Backend Session Required'
+                : 'Research Lab Status'
+          }
+          message={errorMessage}
+          onRetry={viewState !== 'unauthenticated' ? () => void loadResearch() : undefined}
+        />
+      )}
 
-      {/* Research Lab Dashboard Summary Cards */}
-      <section
-        aria-label="Research Lab summary metrics"
-        className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4"
-      >
+      {actionError && (
+        <DataStateBanner state="error" title="Research Action Error" message={actionError} />
+      )}
+
+      <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
           label="Total Experiments"
-          value={String(summary.total)}
-          delta="DEMO DATA"
+          value={String(workspace?.totalExperiments ?? experiments.length)}
+          delta={workspace ? `Completed: ${workspace.completedCount}` : '—'}
           deltaTone="neutral"
-          sublabel="DEMO DATA • Local research runs"
-          icon={<FlaskConical className="h-4 w-4" aria-hidden="true" />}
+          icon={<FlaskConical className="h-4 w-4" />}
         />
         <MetricCard
-          label="Saved Experiments"
-          value={String(summary.saved)}
-          delta="Active catalog"
+          label="Queued / Running"
+          value={String((workspace?.queuedCount ?? 0) + (workspace?.runningCount ?? 0))}
+          delta={`Running: ${workspace?.runningCount ?? 0}`}
+          deltaTone="neutral"
+          icon={<Activity className="h-4 w-4" />}
+        />
+        <MetricCard
+          label="Completed"
+          value={String(workspace?.completedCount ?? 0)}
+          delta="Verified jobs"
           deltaTone="profit"
-          sublabel="DEMO DATA • Non-archived blueprints"
-          icon={<BookmarkCheck className="h-4 w-4" aria-hidden="true" />}
+          icon={<FlaskConical className="h-4 w-4" />}
         />
         <MetricCard
-          label="Strategies Under Research"
-          value={String(summary.strategiesUnderResearch)}
-          delta="BTC / ETH / PAXG"
-          deltaTone="neutral"
-          sublabel="DEMO DATA • Distinct strategy archetypes"
-          icon={<Layers className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Latest Experiment Status"
-          value={summary.latestStatus}
-          delta="Simulated"
-          deltaTone="neutral"
-          sublabel={`DEMO DATA • ${summary.latestName}`}
-          icon={<Activity className="h-4 w-4" aria-hidden="true" />}
+          label="Failed"
+          value={String(workspace?.failedCount ?? 0)}
+          delta="Execution errors"
+          deltaTone={(workspace?.failedCount ?? 0) > 0 ? 'loss' : 'neutral'}
+          icon={<XCircle className="h-4 w-4" />}
         />
       </section>
 
-      {/* Workspace Navigation Tabs */}
-      <div
-        role="tablist"
-        aria-label="Research Lab sections"
-        className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3"
-      >
+      <div role="tablist" className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3">
         <button
           type="button"
           role="tab"
-          aria-selected={activeTab === 'research'}
-          onClick={() => setActiveTab('research')}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'research'
+          aria-selected={activeTab === 'experiments'}
+          onClick={() => setActiveTab('experiments')}
+          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium ${
+            activeTab === 'experiments'
               ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
               : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
           }`}
         >
-          <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Strategy Research & Saved ({experiments.length})</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'indicators'}
-          onClick={() => setActiveTab('indicators')}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'indicators'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <LineChart className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Indicator Analysis</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'compare'}
-          onClick={() => setActiveTab('compare')}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'compare'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <GitCompare className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Experiment Comparison ({compareIds.length})</span>
+          <FlaskConical className="h-3.5 w-3.5" />
+          <span>Persisted Experiments ({experiments.length})</span>
         </button>
 
         <button
@@ -335,59 +192,83 @@ export function ResearchLabPage() {
           role="tab"
           aria-selected={activeTab === 'data'}
           onClick={() => setActiveTab('data')}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium ${
             activeTab === 'data'
               ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
               : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
           }`}
         >
-          <Database className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Historical Data Inventory</span>
+          <Database className="h-3.5 w-3.5" />
+          <span>Historical Market Data</span>
         </button>
       </div>
 
-      {/* Active Workspace Tab Content */}
-      {activeTab === 'research' && (
-        <div className="space-y-6">
-          <StrategyResearchForm
-            key={editingExperiment?.id ?? 'new-draft'}
-            editingExperiment={editingExperiment}
-            savedNotice={savedNotice}
-            onCancelEdit={() => setEditingExperiment(null)}
-            onSaveExperiment={handleSaveExperiment}
-          />
+      {activeTab === 'experiments' ? (
+        <ChartCard
+          title="Research Experiments"
+          subtitle="Persisted runs without fabricated Sharpe or win-rate metrics"
+          badge={`${experiments.length} RUNS`}
+        >
+          {experiments.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 p-8 text-center text-xs text-slate-400">
+              No research experiments have been saved yet.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {experiments.map((exp) => (
+                <article
+                  key={exp.externalUuid}
+                  className="rounded-xl border border-[#252c38] bg-[#0b0d10] p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_BADGE[exp.status]}`}
+                        >
+                          {exp.status}
+                        </span>
+                        <span className="font-mono text-slate-300">
+                          {exp.instrumentSymbol} • {exp.timeframe}
+                        </span>
+                        <span className="font-mono text-slate-400">
+                          v{exp.strategyVersionSemver}
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-semibold text-slate-100">{exp.title}</h3>
+                      <p className="font-mono text-[11px] text-slate-500">
+                        Window: {formatNotificationTimestampIst(exp.dateFromUtc)} →{' '}
+                        {formatNotificationTimestampIst(exp.dateToUtc)}
+                      </p>
+                    </div>
 
-          <SavedExperimentsPanel
-            experiments={experiments}
-            compareIds={compareIds}
-            onToggleCompare={handleToggleCompare}
-            onEditExperiment={handleEditExperiment}
-            onDeleteExperiment={handleDeleteExperiment}
-            onAddNote={handleAddNote}
-          />
-        </div>
-      )}
+                    {canWrite && (exp.status === 'QUEUED' || exp.status === 'RUNNING') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelExperiment(exp.externalUuid)}
+                        className="rounded-lg border border-[#ef4444]/35 bg-[#ef4444]/10 px-2.5 py-1 text-[11px] font-medium text-[#fca5a5] hover:bg-[#ef4444]/20"
+                      >
+                        Cancel Job
+                      </button>
+                    )}
+                  </div>
 
-      {activeTab === 'indicators' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Indicator Analysis..." />}>
-          <IndicatorAnalysisPanel />
-        </Suspense>
-      )}
-
-      {activeTab === 'compare' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Experiment Comparison..." />}>
-          <ExperimentComparisonPanel
-            experiments={experiments}
-            selectedIds={compareIds}
-            onToggleCompare={handleToggleCompare}
-          />
-        </Suspense>
-      )}
-
-      {activeTab === 'data' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Historical Data Inventory..." />}>
-          <HistoricalDataPanel />
-        </Suspense>
+                  {exp.resultSummaryJson && (
+                    <pre className="mt-3 overflow-x-auto rounded-lg border border-[#252c38] bg-[#13171e] p-2.5 font-mono text-[11px] text-slate-300">
+                      {exp.resultSummaryJson}
+                    </pre>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </ChartCard>
+      ) : (
+        <DataStateBanner
+          state="disconnected"
+          title="Historical Market Data Catalog API Not Connected"
+          message="No exchange historical bar inventory endpoint is connected yet. Synthetic market datasets have been removed."
+        />
       )}
     </div>
   )

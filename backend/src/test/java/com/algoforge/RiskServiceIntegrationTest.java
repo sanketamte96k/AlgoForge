@@ -298,7 +298,9 @@ class RiskServiceIntegrationTest {
         ExchangeAccountEntity adminExchAcct = ensureExchangeAccount(admin, delta, "risk-admin-live");
 
         ExchangeContractSpecEntity verifiedBtcSpec = createContractSpec(delta, btc, "BTCUSD", true);
-        ExchangeContractSpecEntity unverifiedBtcSpec = createContractSpec(delta, btc, "BTCUSD_UNVER", false);
+        ExchangeContractSpecEntity unverifiedBtcSpec = createContractSpec(
+            delta, btc, "BTCUSD", false, Instant.parse("2025-12-01T00:00:00Z")
+        );
         ExchangeContractSpecEntity verifiedEthSpec = createContractSpec(delta, eth, "ETHUSD", true);
         ExchangeContractSpecEntity verifiedPaxgSpec = createContractSpec(delta, paxg, "PAXGUSD", true);
 
@@ -943,12 +945,28 @@ class RiskServiceIntegrationTest {
                     """))
             .andExpect(status().isForbidden());
 
-        // RISK_OFFICER unlocks cleanly after explicit clearance & reconciliation confirmation
+        // RISK_OFFICER reset rejected even when exposureReconciled=true until real persisted BALANCED reconciliation exists
         mockMvc.perform(post("/api/v1/risk/emergency-stops/" + persistedEmgUuid + "/reset")
                 .header("Authorization", "Bearer " + riskJwt)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"clearanceConfirmed":true,"exposureReconciled":true,"clearanceNote":"Risk Officer reconciled exposure safely"}
+                    {"clearanceConfirmed":true,"exposureReconciled":true,"clearanceNote":"Attempt reset before server-side reconciliation"}
+                    """))
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(jsonPath("$.code").value("EMERGENCY_RECONCILIATION_REQUIRED"));
+
+        // Run real server-side operational reconciliation for resetPortfolio after stop trigger
+        mockMvc.perform(post("/api/v1/paper/operations/" + resetPortUuid + "/reconcile")
+                .header("Authorization", "Bearer " + opJwt))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("BALANCED"));
+
+        // RISK_OFFICER unlocks cleanly after real server-verified BALANCED reconciliation exists
+        mockMvc.perform(post("/api/v1/risk/emergency-stops/" + persistedEmgUuid + "/reset")
+                .header("Authorization", "Bearer " + riskJwt)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"clearanceConfirmed":true,"clearanceNote":"Risk Officer verified server-side reconciliation safely"}
                     """))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.active").value(false));
@@ -1154,11 +1172,29 @@ class RiskServiceIntegrationTest {
         String exchangeSymbol,
         boolean specVerified
     ) {
+        return createContractSpec(exchange, instrument, exchangeSymbol, specVerified, Instant.parse("2026-02-01T00:00:00Z"));
+    }
+
+    private ExchangeContractSpecEntity createContractSpec(
+        ExchangeEntity exchange,
+        InstrumentEntity instrument,
+        String exchangeSymbol,
+        boolean specVerified,
+        Instant effectiveFromUtc
+    ) {
         ExchangeContractSpecEntity spec = new ExchangeContractSpecEntity();
         spec.setExternalUuid(UuidV7Generator.generate());
         spec.setExchange(exchange);
         spec.setInstrument(instrument);
         spec.setExchangeSymbol(exchangeSymbol);
+        spec.setExchangeProductId(switch (exchangeSymbol.toUpperCase()) {
+            case "BTCUSD" -> 27L;
+            case "ETHUSD" -> 3136L;
+            case "PAXGUSD" -> 123006L;
+            default -> null;
+        });
+        spec.setProductState("live");
+        spec.setTradingStatus("operational");
         spec.setContractType(ContractType.LINEAR);
         spec.setBaseCurrency(instrument.getSymbol().replace("USD", ""));
         spec.setQuoteCurrency("USD");
@@ -1177,7 +1213,7 @@ class RiskServiceIntegrationTest {
         spec.setSupportsConditionalStop(Boolean.TRUE);
         spec.setSupportsReduceOnly(Boolean.TRUE);
         spec.setSpecVerified(specVerified);
-        spec.setEffectiveFromUtc(Instant.parse("2026-01-01T00:00:00Z"));
+        spec.setEffectiveFromUtc(effectiveFromUtc);
         return contractSpecRepository.saveAndFlush(spec);
     }
 

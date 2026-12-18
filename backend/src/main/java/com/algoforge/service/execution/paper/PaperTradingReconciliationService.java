@@ -24,6 +24,7 @@ import com.algoforge.repository.OutboxEventRepository;
 import com.algoforge.repository.PaperOrderFillRepository;
 import com.algoforge.repository.PaperOrderRepository;
 import com.algoforge.repository.PaperPositionRepository;
+import com.algoforge.repository.PaperTradingSessionRepository;
 import com.algoforge.repository.PaperTransactionRepository;
 import com.algoforge.repository.PortfolioRepository;
 import com.algoforge.repository.PortfolioTransactionRepository;
@@ -63,6 +64,7 @@ public class PaperTradingReconciliationService {
     private static final BigDecimal AVG_PRICE_TOLERANCE = new BigDecimal("0.00010000");
 
     private final PortfolioRepository portfolioRepository;
+    private final PaperTradingSessionRepository sessionRepository;
     private final PaperOrderRepository paperOrderRepository;
     private final PaperOrderFillRepository fillRepository;
     private final PaperPositionRepository paperPositionRepository;
@@ -76,6 +78,7 @@ public class PaperTradingReconciliationService {
 
     public PaperTradingReconciliationService(
         PortfolioRepository portfolioRepository,
+        PaperTradingSessionRepository sessionRepository,
         PaperOrderRepository paperOrderRepository,
         PaperOrderFillRepository fillRepository,
         PaperPositionRepository paperPositionRepository,
@@ -88,6 +91,7 @@ public class PaperTradingReconciliationService {
         Clock utcClock
     ) {
         this.portfolioRepository = portfolioRepository;
+        this.sessionRepository = sessionRepository;
         this.paperOrderRepository = paperOrderRepository;
         this.fillRepository = fillRepository;
         this.paperPositionRepository = paperPositionRepository;
@@ -141,20 +145,51 @@ public class PaperTradingReconciliationService {
         return report;
     }
 
+    /**
+     * Read-only internal helper for Phase 16.4.3.7 strategy qualification evidence collection.
+     * Never mutates ledger or paper portfolio balances.
+     */
+    @Transactional(readOnly = true)
+    public PaperReconciliationReportResponse computeReadOnlyReconciliationForQualification(UUID portfolioUuid) {
+        return computeReconcileSnapshot(portfolioUuid, null, 0L, true, true).report();
+    }
+
+    @Transactional(readOnly = true)
+    PaperReconciliationReportResponse computeReadOnlySnapshotAuthorized(
+        UUID portfolioUuid,
+        String rawCurrency,
+        Long actorUserId,
+        boolean canAuditRead
+    ) {
+        return computeReconcileSnapshot(portfolioUuid, rawCurrency, actorUserId, canAuditRead, false).report();
+    }
+
     private ReconcileSnapshot computeReconcileSnapshot(
         UUID portfolioUuid,
         String rawCurrency,
         Long actorUserId,
         boolean canAuditRead
     ) {
+        return computeReconcileSnapshot(portfolioUuid, rawCurrency, actorUserId, canAuditRead, false);
+    }
+
+    private ReconcileSnapshot computeReconcileSnapshot(
+        UUID portfolioUuid,
+        String rawCurrency,
+        Long actorUserId,
+        boolean canAuditRead,
+        boolean internalQualificationBypass
+    ) {
         PortfolioEntity portfolio = portfolioRepository.findByExternalUuid(portfolioUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
         if (portfolio.getAccountScope() != AccountScope.PAPER) {
             throw new BusinessRuleViolationException("PAPER_SCOPE_REQUIRED", "Only PAPER portfolios can be reconciled here.");
         }
-        PaperTradingSupport.enforcePortfolioReadable(
-            portfolio, actorUserId, canAuditRead, "You do not have permission to reconcile this paper portfolio."
-        );
+        if (!internalQualificationBypass) {
+            PaperTradingSupport.enforcePortfolioReadable(
+                portfolio, actorUserId, canAuditRead, "You do not have permission to reconcile this paper portfolio."
+            );
+        }
         UserEntity owner = portfolio.getUser();
         Hibernate.initialize(owner);
         String currency = PaperTradingSupport.resolveCurrency(rawCurrency, portfolio);
@@ -163,27 +198,38 @@ public class PaperTradingReconciliationService {
 
         long checkedOrders = 0L;
         int ambiguousOrders = 0;
-        int page = 0;
+        long afterOrderId = 0L;
         while (true) {
-            Page<PaperOrderEntity> orderPage = paperOrderRepository.findByPaperTradingSession_Portfolio_IdOrderByCreatedAtUtcDescIdDesc(
-                portfolio.getId(), PageRequest.of(page++, PaperTradingSupport.STREAM_BATCH)
-            );
-            for (PaperOrderEntity order : orderPage.getContent()) {
+            Slice<PaperOrderEntity> orderSlice = paperOrderRepository
+                .findByPaperTradingSession_Portfolio_IdAndIdGreaterThanOrderByIdAsc(
+                    portfolio.getId(), afterOrderId, PageRequest.of(0, PaperTradingSupport.STREAM_BATCH)
+                );
+            List<PaperOrderEntity> orders = orderSlice.getContent();
+            if (orders.isEmpty()) {
+                break;
+            }
+            for (PaperOrderEntity order : orders) {
                 checkedOrders++;
                 ambiguousOrders += checkOrderConsistency(portfolio.getId(), order, discrepancies);
+                afterOrderId = order.getId();
             }
-            if (!orderPage.hasNext()) {
+            if (!orderSlice.hasNext()) {
                 break;
             }
         }
 
         long checkedPositions = 0L;
-        page = 0;
+        long afterPositionId = 0L;
         while (true) {
-            Page<PaperPositionEntity> posPage = paperPositionRepository.findByPortfolio_IdOrderByOpenedAtUtcDescIdDesc(
-                portfolio.getId(), PageRequest.of(page++, PaperTradingSupport.STREAM_BATCH)
-            );
-            for (PaperPositionEntity pos : posPage.getContent()) {
+            Slice<PaperPositionEntity> posSlice = paperPositionRepository
+                .findByPortfolio_IdAndIdGreaterThanOrderByIdAsc(
+                    portfolio.getId(), afterPositionId, PageRequest.of(0, PaperTradingSupport.STREAM_BATCH)
+                );
+            List<PaperPositionEntity> positions = posSlice.getContent();
+            if (positions.isEmpty()) {
+                break;
+            }
+            for (PaperPositionEntity pos : positions) {
                 checkedPositions++;
                 BigDecimal expectedNet = pos.getRealizedGrossPnl()
                     .subtract(pos.getPostedFees())
@@ -193,8 +239,9 @@ public class PaperTradingReconciliationService {
                     discrepancies.add("Position " + pos.getExternalUuid() + " netPnlCumulative ("
                         + pos.getNetPnlCumulative().toPlainString() + ") != expected (" + expectedNet.toPlainString() + ").");
                 }
+                afterPositionId = pos.getId();
             }
-            if (!posPage.hasNext()) {
+            if (!posSlice.hasNext()) {
                 break;
             }
         }
@@ -250,10 +297,17 @@ public class PaperTradingReconciliationService {
         String correlationId
     ) {
         String corrId = PaperTradingSupport.resolveCorrelationId(correlationId);
+        // Canonical lock order: Portfolio -> Session -> Order -> Outbox
+        Long portfolioId = paperOrderRepository.findPortfolioIdByExternalUuid(orderUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
+        Long sessionId = paperOrderRepository.findSessionIdByExternalUuid(orderUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
+        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
+        sessionRepository.findByIdForUpdate(sessionId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
         PaperOrderEntity order = paperOrderRepository.findByExternalUuidForUpdate(orderUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
-        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(order.getPaperTradingSession().getPortfolio().getId())
-            .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may resolve ambiguous paper orders.");
 
         String recKey = "paper-unknown:" + order.getId();
@@ -299,9 +353,10 @@ public class PaperTradingReconciliationService {
 
         if (saved.getIntent() == OrderIntent.ENTRY && saved.getStatus() == OrderStatus.FILLED) {
             String resKey = "risk-res:" + portfolio.getId() + ":" + saved.getIdempotencyKey();
-            var resOpt = outboxEventRepository.findByIdempotencyKey(resKey);
+            var resOpt = outboxEventRepository.findByIdempotencyKeyForUpdate(resKey);
             if (resOpt.isPresent() && resOpt.get().getPublishStatus() == OutboxPublishStatus.PENDING) {
-                portfolioRiskManager.releaseReservation(
+                portfolioRiskManager.releaseReservationForLockedPortfolio(
+                    portfolio,
                     new ReleaseRiskReservationRequest(
                         portfolio.getExternalUuid().toString(),
                         saved.getIdempotencyKey(),
@@ -426,6 +481,8 @@ public class PaperTradingReconciliationService {
         BigDecimal fees = PaperTradingSupport.ZERO_8;
         BigDecimal realized = PaperTradingSupport.ZERO_8;
         BigDecimal funding = PaperTradingSupport.ZERO_8;
+        BigDecimal cashDeltaTotal = PaperTradingSupport.ZERO_8;
+        BigDecimal lockedDeltaTotal = PaperTradingSupport.ZERO_8;
         long afterId = 0L;
         while (true) {
             Slice<PortfolioTransactionEntity> slice = portfolioTransactionRepository
@@ -437,6 +494,8 @@ public class PaperTradingReconciliationService {
                 break;
             }
             for (PortfolioTransactionEntity tx : batch) {
+                cashDeltaTotal = cashDeltaTotal.add(tx.getSignedAmountSettlement());
+                lockedDeltaTotal = lockedDeltaTotal.add(tx.getMarginDeltaSettlement());
                 PortfolioTransactionEntryType effective = tx.getEntryType() == PortfolioTransactionEntryType.CORRECTION_REVERSAL
                     ? PortfolioTransactionEntryType.valueOf(tx.getReversedEntryType().name())
                     : tx.getEntryType();

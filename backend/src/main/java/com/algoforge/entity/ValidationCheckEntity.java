@@ -1,5 +1,6 @@
 package com.algoforge.entity;
 
+import com.algoforge.enums.QualificationGateStage;
 import com.algoforge.enums.ValidationOutcome;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -41,6 +42,10 @@ public class ValidationCheckEntity {
     @Column(name = "check_name", nullable = false, length = 120)
     private String checkName;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "gate_stage", nullable = false, length = 32)
+    private QualificationGateStage gateStage = QualificationGateStage.HISTORICAL_BACKTEST;
+
     @Column(name = "threshold_value", nullable = false, length = 64)
     private String thresholdValue;
 
@@ -53,6 +58,12 @@ public class ValidationCheckEntity {
 
     @Column(name = "detail", length = 500)
     private String detail;
+
+    @Column(name = "evidence_source", length = 120)
+    private String evidenceSource;
+
+    @Column(name = "evaluated_at_utc")
+    private Instant evaluatedAtUtc;
 
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     private Instant createdAtUtc;
@@ -140,6 +151,30 @@ public class ValidationCheckEntity {
 
     public Instant getUpdatedAtUtc() {
         return updatedAtUtc;
+    }
+
+    public QualificationGateStage getGateStage() {
+        return gateStage;
+    }
+
+    public void setGateStage(QualificationGateStage gateStage) {
+        this.gateStage = gateStage;
+    }
+
+    public String getEvidenceSource() {
+        return evidenceSource;
+    }
+
+    public void setEvidenceSource(String evidenceSource) {
+        this.evidenceSource = evidenceSource;
+    }
+
+    public Instant getEvaluatedAtUtc() {
+        return evaluatedAtUtc;
+    }
+
+    public void setEvaluatedAtUtc(Instant evaluatedAtUtc) {
+        this.evaluatedAtUtc = evaluatedAtUtc;
     }
 
     @Override

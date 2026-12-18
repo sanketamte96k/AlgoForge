@@ -3,6 +3,7 @@ package com.algoforge.service.execution.paper;
 import com.algoforge.common.exception.BusinessRuleViolationException;
 import com.algoforge.common.exception.ResourceNotFoundException;
 import com.algoforge.entity.PaperOrderEntity;
+import com.algoforge.entity.PaperPortfolioRiskWatermarkEntity;
 import com.algoforge.entity.PaperPortfolioSnapshotEntity;
 import com.algoforge.entity.PaperPositionEntity;
 import com.algoforge.entity.PaperTradingSessionEntity;
@@ -16,6 +17,7 @@ import com.algoforge.enums.PositionStatus;
 import com.algoforge.enums.SecurityEventOutcome;
 import com.algoforge.enums.SecurityEventSeverity;
 import com.algoforge.repository.PaperOrderRepository;
+import com.algoforge.repository.PaperPortfolioRiskWatermarkRepository;
 import com.algoforge.repository.PaperPortfolioSnapshotRepository;
 import com.algoforge.repository.PaperPositionRepository;
 import com.algoforge.repository.PaperTradingSessionRepository;
@@ -54,6 +56,7 @@ public class PaperTradingMetricsService {
     private final PaperOrderRepository paperOrderRepository;
     private final PaperPositionRepository paperPositionRepository;
     private final PaperPortfolioSnapshotRepository snapshotRepository;
+    private final PaperPortfolioRiskWatermarkRepository watermarkRepository;
     private final DailyPnlService dailyPnlService;
     private final SecurityAuditService securityAuditService;
     private final Clock utcClock;
@@ -65,6 +68,7 @@ public class PaperTradingMetricsService {
         PaperOrderRepository paperOrderRepository,
         PaperPositionRepository paperPositionRepository,
         PaperPortfolioSnapshotRepository snapshotRepository,
+        PaperPortfolioRiskWatermarkRepository watermarkRepository,
         DailyPnlService dailyPnlService,
         SecurityAuditService securityAuditService,
         Clock utcClock
@@ -75,6 +79,7 @@ public class PaperTradingMetricsService {
         this.paperOrderRepository = paperOrderRepository;
         this.paperPositionRepository = paperPositionRepository;
         this.snapshotRepository = snapshotRepository;
+        this.watermarkRepository = watermarkRepository;
         this.dailyPnlService = dailyPnlService;
         this.securityAuditService = securityAuditService;
         this.utcClock = utcClock;
@@ -258,16 +263,99 @@ public class PaperTradingMetricsService {
         snap.setFreeMargin(balance.getAvailableBalance());
         snap.setUnrealizedGrossPnl(openUnrealized.setScale(8, RoundingMode.HALF_UP));
         snap.setRealizedNetPnlCumulative(balance.getRealizedNetPnlCumulative());
-        snap.setCapturedAtUtc(utcClock.instant());
-        snapshotRepository.saveAndFlush(snap);
+        Instant capturedAtUtc = utcClock.instant();
+        snap.setCapturedAtUtc(capturedAtUtc);
+        PaperPortfolioSnapshotEntity savedSnap = snapshotRepository.saveAndFlush(snap);
+        advanceRiskWatermark(portfolio, reporting, savedSnap, capturedAtUtc);
 
         securityAuditService.recordSecurityAndAudit(
             portfolio.getUser(), AuditActorType.SYSTEM, null,
             "PAPER_PORTFOLIO_SNAPSHOT_CAPTURED", SecurityEventSeverity.INFO, SecurityEventOutcome.SUCCESS,
             "PORTFOLIO", portfolio.getExternalUuid().toString(),
             "Captured virtual paper portfolio snapshot (" + reporting + ")",
-            null, Map.of("virtualEquity", snap.getVirtualEquity().toPlainString()),
+            null, Map.of("virtualEquity", savedSnap.getVirtualEquity().toPlainString()),
             sourceIp, PaperTradingSupport.resolveCorrelationId(correlationId)
         );
+    }
+
+    private void advanceRiskWatermark(
+        PortfolioEntity portfolio,
+        String currency,
+        PaperPortfolioSnapshotEntity newSnap,
+        Instant nowUtc
+    ) {
+        PaperPortfolioRiskWatermarkEntity wm = watermarkRepository.findForUpdate(portfolio.getId(), currency)
+            .orElseGet(() -> {
+                PaperPortfolioRiskWatermarkEntity created = new PaperPortfolioRiskWatermarkEntity();
+                created.setPortfolio(portfolio);
+                created.setCurrency(currency);
+                created.setPeakEquity(BigDecimal.ZERO.setScale(8, RoundingMode.UNNECESSARY));
+                created.setMaxDrawdownPct(BigDecimal.ZERO.setScale(4, RoundingMode.UNNECESSARY));
+                created.setUpdatedAtUtc(nowUtc);
+                return created;
+            });
+
+        BigDecimal hundred = new BigDecimal("100");
+        boolean outOfOrder = wm.getLastSnapshotAtUtc() != null
+            && (newSnap.getCapturedAtUtc().isBefore(wm.getLastSnapshotAtUtc())
+                || (newSnap.getCapturedAtUtc().equals(wm.getLastSnapshotAtUtc())
+                    && wm.getLastSnapshotId() != null
+                    && newSnap.getId() <= wm.getLastSnapshotId()));
+
+        if (outOfOrder || wm.getLastSnapshotAtUtc() == null) {
+            BigDecimal peak = BigDecimal.ZERO.setScale(8, RoundingMode.UNNECESSARY);
+            BigDecimal maxDd = BigDecimal.ZERO.setScale(4, RoundingMode.UNNECESSARY);
+            Instant lastTs = null;
+            Long lastId = null;
+            org.springframework.data.domain.Slice<PaperPortfolioSnapshotEntity> slice =
+                snapshotRepository.findByPortfolio_IdOrderByCapturedAtUtcAscIdAsc(
+                    portfolio.getId(), PageRequest.of(0, PaperTradingSupport.STREAM_BATCH)
+                );
+            while (true) {
+                for (PaperPortfolioSnapshotEntity s : slice.getContent()) {
+                    if (!s.getReportingCurrency().equalsIgnoreCase(currency)) {
+                        continue;
+                    }
+                    BigDecimal eq = s.getVirtualEquity();
+                    if (eq.compareTo(peak) > 0) {
+                        peak = eq;
+                    }
+                    if (peak.compareTo(BigDecimal.ZERO) > 0 && eq.compareTo(peak) < 0) {
+                        BigDecimal dd = peak.subtract(eq).multiply(hundred).divide(peak, 4, RoundingMode.HALF_UP);
+                        if (dd.compareTo(maxDd) > 0) {
+                            maxDd = dd;
+                        }
+                    }
+                    lastTs = s.getCapturedAtUtc();
+                    lastId = s.getId();
+                }
+                if (!slice.hasNext() || lastTs == null || lastId == null) {
+                    break;
+                }
+                slice = snapshotRepository.findSliceAfterCursor(
+                    portfolio.getId(), lastTs, lastId, PageRequest.of(0, PaperTradingSupport.STREAM_BATCH)
+                );
+            }
+            wm.setPeakEquity(peak.max(wm.getPeakEquity()));
+            wm.setMaxDrawdownPct(maxDd.max(wm.getMaxDrawdownPct()));
+            wm.setLastSnapshotAtUtc(lastTs);
+            wm.setLastSnapshotId(lastId);
+        } else {
+            BigDecimal eq = newSnap.getVirtualEquity();
+            if (eq.compareTo(wm.getPeakEquity()) > 0) {
+                wm.setPeakEquity(eq.setScale(8, RoundingMode.HALF_UP));
+            }
+            if (wm.getPeakEquity().compareTo(BigDecimal.ZERO) > 0 && eq.compareTo(wm.getPeakEquity()) < 0) {
+                BigDecimal dd = wm.getPeakEquity().subtract(eq)
+                    .multiply(hundred).divide(wm.getPeakEquity(), 4, RoundingMode.HALF_UP);
+                if (dd.compareTo(wm.getMaxDrawdownPct()) > 0) {
+                    wm.setMaxDrawdownPct(dd);
+                }
+            }
+            wm.setLastSnapshotAtUtc(newSnap.getCapturedAtUtc());
+            wm.setLastSnapshotId(newSnap.getId());
+        }
+        wm.setUpdatedAtUtc(nowUtc);
+        watermarkRepository.saveAndFlush(wm);
     }
 }

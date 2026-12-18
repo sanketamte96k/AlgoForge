@@ -112,4 +112,17 @@ public interface PortfolioTransactionRepository extends JpaRepository<PortfolioT
         String settlementCurrency,
         Instant beforeUtc
     );
+
+    Slice<PortfolioTransactionEntity> findByPortfolio_IdAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        Long afterId,
+        Pageable pageable
+    );
+
+    long countByPortfolio_Id(Long portfolioId);
+
+    @Query("SELECT COALESCE(MAX(t.id), 0) FROM PortfolioTransactionEntity t WHERE t.portfolio.id = :portfolioId")
+    long findMaxIdByPortfolio(@Param("portfolioId") Long portfolioId);
+
+    boolean existsByPortfolio_IdAndOccurredAtUtcAfter(Long portfolioId, Instant afterUtc);
 }

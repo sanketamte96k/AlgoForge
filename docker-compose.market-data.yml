@@ -1,0 +1,31 @@
+# Proposal for optional Redis hot snapshot cache for Phase 16.4.3.3+
+# Not started automatically; host Docker & Redis were absent during Phase 16.4.3.3 implementation.
+# Run manually in an authorized environment:
+#   docker compose -f docker-compose.market-data.yml up -d
+# Then enable in backend environment:
+#   MARKET_DATA_REDIS_ENABLED=true
+#   MARKET_DATA_REDIS_HOST=localhost
+#   MARKET_DATA_REDIS_PORT=6379
+
+services:
+  algoforge-market-data-redis:
+    image: redis:7.4-alpine
+    container_name: algoforge-market-data-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5

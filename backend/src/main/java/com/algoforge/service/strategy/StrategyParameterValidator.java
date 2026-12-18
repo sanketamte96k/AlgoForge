@@ -34,6 +34,9 @@ public class StrategyParameterValidator {
 
     private static final int MAX_PARAM_VALUE_LENGTH = 255;
     private static final Pattern KEY_PATTERN = Pattern.compile("^[A-Za-z][A-Za-z0-9_.-]{0,63}$");
+    private static final Set<String> APPROVED_DSL_INSTRUMENTS = Set.of(
+        "BTC", "BTCUSD", "ETH", "ETHUSD", "PAXG", "PAXGUSD"
+    );
 
     private final ObjectMapper objectMapper;
 
@@ -104,8 +107,52 @@ public class StrategyParameterValidator {
         if (root == null || !root.isObject()) {
             throw new BusinessRuleViolationException("INVALID_DSL_SPEC", "dslSpecJson must be a JSON object.");
         }
+        validateDslInstrumentScope(root);
         Object canonicalTree = toCanonicalStructure(root);
         return objectMapper.writeValueAsString(canonicalTree);
+    }
+
+    private static void validateDslInstrumentScope(JsonNode root) {
+        for (String singleKey : List.of("instrument", "symbol", "baseAsset")) {
+            JsonNode node = root.get(singleKey);
+            if (node != null && !node.isNull()) {
+                if (!node.isString()) {
+                    throw new BusinessRuleViolationException(
+                        "UNSUPPORTED_STRATEGY_INSTRUMENT",
+                        "Strategy DSL field '" + singleKey + "' must specify BTCUSD, ETHUSD, or PAXGUSD."
+                    );
+                }
+                requireApprovedDslSymbol(node.asString());
+            }
+        }
+        JsonNode instrumentsNode = root.get("instruments");
+        if (instrumentsNode != null && !instrumentsNode.isNull()) {
+            if (!instrumentsNode.isArray() || instrumentsNode.isEmpty()) {
+                throw new BusinessRuleViolationException(
+                    "UNSUPPORTED_STRATEGY_INSTRUMENT",
+                    "Strategy DSL field 'instruments' must be a non-empty array of approved symbols (BTCUSD, ETHUSD, PAXGUSD)."
+                );
+            }
+            for (JsonNode item : instrumentsNode) {
+                if (!item.isString()) {
+                    throw new BusinessRuleViolationException(
+                        "UNSUPPORTED_STRATEGY_INSTRUMENT",
+                        "Each entry in 'instruments' must be a supported symbol (BTCUSD, ETHUSD, PAXGUSD)."
+                    );
+                }
+                requireApprovedDslSymbol(item.asString());
+            }
+        }
+    }
+
+    private static void requireApprovedDslSymbol(String rawSymbol) {
+        String normalized = rawSymbol == null ? "" : rawSymbol.trim().toUpperCase(Locale.ROOT);
+        if (!APPROVED_DSL_INSTRUMENTS.contains(normalized)) {
+            throw new BusinessRuleViolationException(
+                "UNSUPPORTED_STRATEGY_INSTRUMENT",
+                "Unsupported strategy instrument '" + normalized + "'. Only BTCUSD, ETHUSD, and PAXGUSD are permitted."
+            );
+        }
     }
 
     /** Computes deterministic lowercase SHA-256 hex digest over canonical DSL JSON + sorted parameters. */

@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -90,6 +91,86 @@ public class PortfolioLedgerService {
         String sourceIp,
         String correlationId
     ) {
+        return postTransactionInternal(portfolioUuid, request, actorUserId, authorities, sourceIp, correlationId, false);
+    }
+
+    @Transactional
+    @PreAuthorize("hasAnyAuthority('PAPER_TRADE_EXECUTE','LIVE_EXECUTION_CONTROL')")
+    public PortfolioTransactionResponse postTransactionForLockedPortfolio(
+        PortfolioEntity lockedPortfolio,
+        PostPortfolioTransactionRequest request,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId
+    ) {
+        return postTransactionWithLockedPortfolio(
+            Objects.requireNonNull(lockedPortfolio, "lockedPortfolio must not be null."),
+            request, actorUserId, authorities, sourceIp, correlationId, false
+        );
+    }
+
+    /**
+     * Strictly PAPER-only settlement posting during controlled emergency close, permitting either
+     * the portfolio owner (PAPER_TRADE_EXECUTE) or an authorized risk officer (KILL_SWITCH_TRIGGER).
+     * Never allows LIVE scope, withdrawals, deposits, or arbitrary ledger adjustments.
+     */
+    @Transactional
+    @PreAuthorize("hasAnyAuthority('KILL_SWITCH_TRIGGER','PAPER_TRADE_EXECUTE')")
+    public PortfolioTransactionResponse postPaperEmergencySettlementTransaction(
+        UUID portfolioUuid,
+        PostPortfolioTransactionRequest request,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId
+    ) {
+        validateEmergencySettlementType(request.entryType());
+        return postTransactionInternal(portfolioUuid, request, actorUserId, authorities, sourceIp, correlationId, true);
+    }
+
+    /**
+     * Emergency settlement variant when the caller already holds {@code PRIMARY(id)} lock on {@code lockedPortfolio},
+     * avoiding a secondary-index {@code external_uuid FOR UPDATE} re-lock within the same transaction.
+     */
+    @Transactional
+    @PreAuthorize("hasAnyAuthority('KILL_SWITCH_TRIGGER','PAPER_TRADE_EXECUTE')")
+    public PortfolioTransactionResponse postPaperEmergencySettlementTransactionForLockedPortfolio(
+        PortfolioEntity lockedPortfolio,
+        PostPortfolioTransactionRequest request,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId
+    ) {
+        validateEmergencySettlementType(request.entryType());
+        return postTransactionWithLockedPortfolio(
+            Objects.requireNonNull(lockedPortfolio, "lockedPortfolio must not be null."),
+            request, actorUserId, authorities, sourceIp, correlationId, true
+        );
+    }
+
+    private static void validateEmergencySettlementType(PortfolioTransactionEntryType entryType) {
+        if (entryType != PortfolioTransactionEntryType.MARGIN_RELEASE
+            && entryType != PortfolioTransactionEntryType.REALIZED_GROSS_PNL
+            && entryType != PortfolioTransactionEntryType.FEE
+            && entryType != PortfolioTransactionEntryType.FUNDING) {
+            throw new BusinessRuleViolationException(
+                "EMERGENCY_SETTLEMENT_TYPE_FORBIDDEN",
+                "Controlled emergency settlement only permits MARGIN_RELEASE, REALIZED_GROSS_PNL, FEE, or FUNDING."
+            );
+        }
+    }
+
+    private PortfolioTransactionResponse postTransactionInternal(
+        UUID portfolioUuid,
+        PostPortfolioTransactionRequest request,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId,
+        boolean emergencyPaperSettlement
+    ) {
         if (request.entryType() == PortfolioTransactionEntryType.CORRECTION_REVERSAL) {
             throw new BusinessRuleViolationException(
                 "USE_REVERSAL_ENDPOINT",
@@ -100,20 +181,58 @@ public class PortfolioLedgerService {
         // Canonical lock order: portfolios -> portfolio_balances
         PortfolioEntity portfolio = portfolioRepository.findByExternalUuidForUpdate(portfolioUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
-        PortfolioAccountingSupport.enforceOwner(
-            portfolio, actorUserId, "Only the portfolio owner may post ledger entries."
+        return postTransactionWithLockedPortfolio(
+            portfolio, request, actorUserId, authorities, sourceIp, correlationId, emergencyPaperSettlement
         );
+    }
+
+    private PortfolioTransactionResponse postTransactionWithLockedPortfolio(
+        PortfolioEntity portfolio,
+        PostPortfolioTransactionRequest request,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId,
+        boolean emergencyPaperSettlement
+    ) {
+        if (request.entryType() == PortfolioTransactionEntryType.CORRECTION_REVERSAL) {
+            throw new BusinessRuleViolationException(
+                "USE_REVERSAL_ENDPOINT",
+                "CORRECTION_REVERSAL entries must be posted exclusively via the dedicated reversal operation."
+            );
+        }
         PortfolioAccountingSupport.enforceScope(portfolio, request.expectedScope());
 
         Set<String> perms = authorities == null
             ? Set.of()
             : authorities.stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
-        if (portfolio.getAccountScope() == AccountScope.PAPER) {
-            if (!perms.contains(RbacConstants.PERM_PAPER_TRADE_EXECUTE)) {
-                throw new AccessDeniedException("PAPER ledger postings require PAPER_TRADE_EXECUTE.");
+        if (emergencyPaperSettlement) {
+            if (portfolio.getAccountScope() != AccountScope.PAPER) {
+                throw new BusinessRuleViolationException(
+                    "PAPER_SCOPE_REQUIRED",
+                    "Controlled paper emergency settlement cannot target LIVE portfolios."
+                );
             }
-        } else if (!perms.contains(RbacConstants.PERM_LIVE_EXECUTION_CONTROL)) {
-            throw new AccessDeniedException("LIVE ledger postings require LIVE_EXECUTION_CONTROL.");
+            boolean isOwnerExec = actorUserId != null
+                && portfolio.getUser().getId().equals(actorUserId)
+                && perms.contains(RbacConstants.PERM_PAPER_TRADE_EXECUTE);
+            boolean isKillSwitchOfficer = perms.contains(RbacConstants.PERM_KILL_SWITCH_TRIGGER);
+            if (!isOwnerExec && !isKillSwitchOfficer) {
+                throw new AccessDeniedException(
+                    "Controlled PAPER emergency settlement requires portfolio ownership (PAPER_TRADE_EXECUTE) or KILL_SWITCH_TRIGGER."
+                );
+            }
+        } else {
+            PortfolioAccountingSupport.enforceOwner(
+                portfolio, actorUserId, "Only the portfolio owner may post ledger entries."
+            );
+            if (portfolio.getAccountScope() == AccountScope.PAPER) {
+                if (!perms.contains(RbacConstants.PERM_PAPER_TRADE_EXECUTE)) {
+                    throw new AccessDeniedException("PAPER ledger postings require PAPER_TRADE_EXECUTE.");
+                }
+            } else if (!perms.contains(RbacConstants.PERM_LIVE_EXECUTION_CONTROL)) {
+                throw new AccessDeniedException("LIVE ledger postings require LIVE_EXECUTION_CONTROL.");
+            }
         }
 
         if (!Boolean.TRUE.equals(portfolio.getIsActive())) {

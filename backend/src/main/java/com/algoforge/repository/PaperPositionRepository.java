@@ -19,6 +19,12 @@ public interface PaperPositionRepository extends JpaRepository<PaperPositionEnti
 
     Optional<PaperPositionEntity> findByExternalUuid(UUID externalUuid);
 
+    @Query("SELECT pp.portfolio.id FROM PaperPositionEntity pp WHERE pp.externalUuid = :externalUuid")
+    Optional<Long> findPortfolioIdByExternalUuid(@Param("externalUuid") UUID externalUuid);
+
+    @Query("SELECT pp.paperTradingSession.id FROM PaperPositionEntity pp WHERE pp.externalUuid = :externalUuid")
+    Optional<Long> findSessionIdByExternalUuid(@Param("externalUuid") UUID externalUuid);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT pp FROM PaperPositionEntity pp WHERE pp.id = :id")
     Optional<PaperPositionEntity> findByIdForUpdate(@Param("id") Long id);
@@ -71,6 +77,11 @@ public interface PaperPositionRepository extends JpaRepository<PaperPositionEnti
         Pageable pageable
     );
 
+    Page<PaperPositionEntity> findByStrategyVersion_IdOrderByOpenedAtUtcAscIdAsc(
+        Long strategyVersionId,
+        Pageable pageable
+    );
+
     long countByPortfolio_IdAndStatusIn(Long portfolioId, Collection<PositionStatus> statuses);
 
     long countByPortfolio_IdAndStrategyVersion_IdAndStatusIn(
@@ -78,4 +89,40 @@ public interface PaperPositionRepository extends JpaRepository<PaperPositionEnti
         Long strategyVersionId,
         Collection<PositionStatus> statuses
     );
+
+    Slice<PaperPositionEntity> findByPortfolio_IdAndStatusAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        PositionStatus status,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Slice<PaperPositionEntity> findByStrategyVersion_IdAndIdGreaterThanOrderByIdAsc(
+        Long strategyVersionId,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Slice<PaperPositionEntity> findByPortfolio_IdAndStrategyVersion_IdAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        Long strategyVersionId,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Slice<PaperPositionEntity> findByPortfolio_IdAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        Long afterId,
+        Pageable pageable
+    );
+
+    long countByPortfolio_IdAndStrategyVersion_Id(Long portfolioId, Long strategyVersionId);
+
+    @Query("SELECT COALESCE(MAX(p.id), 0) FROM PaperPositionEntity p WHERE p.portfolio.id = :portfolioId AND p.strategyVersion.id = :strategyVersionId")
+    long findMaxIdByPortfolioAndStrategyVersion(@Param("portfolioId") Long portfolioId, @Param("strategyVersionId") Long strategyVersionId);
+
+    @Query("SELECT MAX(p.updatedAtUtc) FROM PaperPositionEntity p WHERE p.portfolio.id = :portfolioId AND p.strategyVersion.id = :strategyVersionId")
+    java.time.Instant findMaxUpdatedAtUtcByPortfolioAndStrategyVersion(@Param("portfolioId") Long portfolioId, @Param("strategyVersionId") Long strategyVersionId);
+
+    boolean existsByPortfolio_IdAndUpdatedAtUtcAfter(Long portfolioId, java.time.Instant afterUtc);
 }

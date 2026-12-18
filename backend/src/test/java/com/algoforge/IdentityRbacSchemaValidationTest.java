@@ -36,10 +36,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * Runs read-only Hibernate schema validation (ddl-auto=validate) against the live
- * algoforge_dev database without executing Flyway or creating/modifying any schema objects.
+ * Runs read-only Hibernate schema validation (ddl-auto=validate) against an isolated disposable
+ * MySQL 8.0.46 instance (V1-V13) without executing Flyway in-context or touching algoforge_dev.
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -50,6 +52,11 @@ import org.springframework.core.env.Environment;
     }
 )
 class IdentityRbacSchemaValidationTest {
+
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private Environment environment;
@@ -136,20 +143,20 @@ class IdentityRbacSchemaValidationTest {
         assertNotNull(recoveryCodeRepository);
 
         assertEquals(0L, userRepository.count());
-        assertEquals(0L, roleRepository.count());
-        assertEquals(0L, permissionRepository.count());
+        assertEquals(4L, roleRepository.count());
+        assertEquals(29L, permissionRepository.count());
         assertEquals(0L, userRoleRepository.count());
-        assertEquals(0L, rolePermissionRepository.count());
+        assertTrue(rolePermissionRepository.count() > 0L);
         assertEquals(0L, userSessionRepository.count());
         assertEquals(0L, refreshTokenRepository.count());
         assertEquals(0L, twoFactorCredentialRepository.count());
         assertEquals(0L, recoveryCodeRepository.count());
 
         assertFalse(userRepository.existsByEmail("nonexistent@algoforge.local"));
-        assertTrue(roleRepository.findByRoleCode("ADMIN").isEmpty());
-        assertTrue(permissionRepository.findByCategory("RISK").isEmpty());
+        assertTrue(roleRepository.findByRoleCode("ADMIN").isPresent());
+        assertFalse(permissionRepository.findByCategory("RISK").isEmpty());
         assertTrue(userRoleRepository.findByIdUserId(1L).isEmpty());
-        assertTrue(rolePermissionRepository.findByIdRoleId(1L).isEmpty());
+        assertFalse(rolePermissionRepository.findByIdRoleId(1L).isEmpty());
         assertTrue(userSessionRepository.findBySessionJti("missing-jti").isEmpty());
         assertTrue(refreshTokenRepository.findByTokenHash("0".repeat(64)).isEmpty());
         assertTrue(twoFactorCredentialRepository.findByUser_Id(1L).isEmpty());

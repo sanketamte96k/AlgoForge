@@ -1,6 +1,7 @@
 package com.algoforge.entity;
 
 import com.algoforge.common.persistence.UuidV7Generator;
+import com.algoforge.enums.QualificationStatus;
 import com.algoforge.enums.ValidationOutcome;
 import com.algoforge.enums.ValidationStage;
 import jakarta.persistence.Column;
@@ -45,6 +46,18 @@ public class ValidationRunEntity {
     private BacktestRunEntity backtestRun;
 
     @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "oos_backtest_run_id")
+    private BacktestRunEntity oosBacktestRun;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "walk_forward_run_id")
+    private WalkForwardRunEntity walkForwardRun;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "paper_portfolio_id")
+    private PortfolioEntity paperPortfolio;
+
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "initiated_by")
     private UserEntity initiatedBy;
 
@@ -55,6 +68,41 @@ public class ValidationRunEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "overall_outcome", nullable = false, columnDefinition = "ENUM('PASS','FAIL','INCOMPLETE')")
     private ValidationOutcome overallOutcome = ValidationOutcome.INCOMPLETE;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "qualification_status", nullable = false, length = 40)
+    private QualificationStatus qualificationStatus = QualificationStatus.NOT_SUBMITTED;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "strategy_spec_hash", length = 64, columnDefinition = "CHAR(64)")
+    private String strategySpecHash;
+
+    @Column(name = "engine_version", nullable = false, length = 32)
+    private String engineVersion = "16.4.3.7-v1";
+
+    @Column(name = "correlation_id", length = 64)
+    private String correlationId;
+
+    @Column(name = "idempotency_key", length = 128)
+    private String idempotencyKey;
+
+    @Column(name = "evidence_start_utc")
+    private Instant evidenceStartUtc;
+
+    @Column(name = "evidence_end_utc")
+    private Instant evidenceEndUtc;
+
+    @Column(name = "expires_at_utc")
+    private Instant expiresAtUtc;
+
+    @Column(name = "suspended_at_utc")
+    private Instant suspendedAtUtc;
+
+    @Column(name = "suspension_reason", length = 500)
+    private String suspensionReason;
+
+    @Column(name = "summary_detail", length = 500)
+    private String summaryDetail;
 
     @Column(name = "completed_at_utc")
     private Instant completedAtUtc;
@@ -151,6 +199,118 @@ public class ValidationRunEntity {
 
     public Instant getUpdatedAtUtc() {
         return updatedAtUtc;
+    }
+
+    public BacktestRunEntity getOosBacktestRun() {
+        return oosBacktestRun;
+    }
+
+    public void setOosBacktestRun(BacktestRunEntity oosBacktestRun) {
+        this.oosBacktestRun = oosBacktestRun;
+    }
+
+    public WalkForwardRunEntity getWalkForwardRun() {
+        return walkForwardRun;
+    }
+
+    public void setWalkForwardRun(WalkForwardRunEntity walkForwardRun) {
+        this.walkForwardRun = walkForwardRun;
+    }
+
+    public PortfolioEntity getPaperPortfolio() {
+        return paperPortfolio;
+    }
+
+    public void setPaperPortfolio(PortfolioEntity paperPortfolio) {
+        this.paperPortfolio = paperPortfolio;
+    }
+
+    public QualificationStatus getQualificationStatus() {
+        return qualificationStatus;
+    }
+
+    public void setQualificationStatus(QualificationStatus qualificationStatus) {
+        this.qualificationStatus = qualificationStatus;
+    }
+
+    public String getStrategySpecHash() {
+        return strategySpecHash;
+    }
+
+    public void setStrategySpecHash(String strategySpecHash) {
+        this.strategySpecHash = strategySpecHash;
+    }
+
+    public String getEngineVersion() {
+        return engineVersion;
+    }
+
+    public void setEngineVersion(String engineVersion) {
+        this.engineVersion = engineVersion;
+    }
+
+    public String getCorrelationId() {
+        return correlationId;
+    }
+
+    public void setCorrelationId(String correlationId) {
+        this.correlationId = correlationId;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public void setIdempotencyKey(String idempotencyKey) {
+        this.idempotencyKey = idempotencyKey;
+    }
+
+    public Instant getEvidenceStartUtc() {
+        return evidenceStartUtc;
+    }
+
+    public void setEvidenceStartUtc(Instant evidenceStartUtc) {
+        this.evidenceStartUtc = evidenceStartUtc;
+    }
+
+    public Instant getEvidenceEndUtc() {
+        return evidenceEndUtc;
+    }
+
+    public void setEvidenceEndUtc(Instant evidenceEndUtc) {
+        this.evidenceEndUtc = evidenceEndUtc;
+    }
+
+    public Instant getExpiresAtUtc() {
+        return expiresAtUtc;
+    }
+
+    public void setExpiresAtUtc(Instant expiresAtUtc) {
+        this.expiresAtUtc = expiresAtUtc;
+    }
+
+    public Instant getSuspendedAtUtc() {
+        return suspendedAtUtc;
+    }
+
+    public void setSuspendedAtUtc(Instant suspendedAtUtc) {
+        this.suspendedAtUtc = suspendedAtUtc;
+    }
+
+    public String getSuspensionReason() {
+        return suspensionReason;
+    }
+
+    public void setSuspensionReason(String suspensionReason) {
+        this.suspensionReason = suspensionReason;
+    }
+
+    public String getSummaryDetail() {
+        return summaryDetail;
+    }
+
+    public void setSummaryDetail(String summaryDetail) {
+        this.summaryDetail = summaryDetail;
     }
 
     @Override

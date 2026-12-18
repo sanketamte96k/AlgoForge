@@ -1,25 +1,5 @@
 package com.algoforge;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import com.algoforge.entity.AuditLogEntity;
-import com.algoforge.entity.StrategyEntity;
-import com.algoforge.entity.StrategyParameterEntity;
-import com.algoforge.entity.StrategyVersionEntity;
-import com.algoforge.entity.UserEntity;
-import com.algoforge.enums.AccountStatus;
-import com.algoforge.enums.AuditActorType;
-import com.algoforge.enums.StrategyLifecycleState;
-import com.algoforge.enums.StrategyParamType;
-import com.algoforge.repository.AuditLogRepository;
-import com.algoforge.repository.StrategyParameterRepository;
-import com.algoforge.repository.StrategyRepository;
-import com.algoforge.repository.StrategyVersionRepository;
-import com.algoforge.repository.UserRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceException;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -37,8 +17,13 @@ import java.util.List;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+
 import javax.sql.DataSource;
+
 import org.junit.jupiter.api.AfterAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,15 +33,35 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.algoforge.entity.AuditLogEntity;
+import com.algoforge.entity.StrategyEntity;
+import com.algoforge.entity.StrategyParameterEntity;
+import com.algoforge.entity.StrategyVersionEntity;
+import com.algoforge.entity.UserEntity;
+import com.algoforge.enums.AccountStatus;
+import com.algoforge.enums.AuditActorType;
+import com.algoforge.enums.StrategyLifecycleState;
+import com.algoforge.enums.StrategyParamType;
+import com.algoforge.repository.AuditLogRepository;
+import com.algoforge.repository.StrategyParameterRepository;
+import com.algoforge.repository.StrategyRepository;
+import com.algoforge.repository.StrategyVersionRepository;
+import com.algoforge.repository.UserRepository;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceException;
+
 /**
- * Isolated V11 trigger verification against a disposable MySQL 8.0.46 instance where:
- * - 'algoforge_migrator'@'127.0.0.1' applies V1-V11 and owns all 24 triggers (DEFINER).
- * - 'algoforge_app'@'127.0.0.1' holds strictly CRUD (SELECT, INSERT, UPDATE, DELETE) with zero TRIGGER privilege.
- * Proves ordinary runtime DML exercises V11 immutability triggers safely when trigger DEFINER is algoforge_migrator.
+ * Isolated V11 trigger verification against a disposable MySQL 8.0.46 instance
+ * where: - 'algoforge_migrator'@'127.0.0.1' applies V1-V11 and owns all 24
+ * triggers (DEFINER). - 'algoforge_app'@'127.0.0.1' holds strictly CRUD
+ * (SELECT, INSERT, UPDATE, DELETE) with zero TRIGGER privilege. Proves ordinary
+ * runtime DML exercises V11 immutability triggers safely when trigger DEFINER
+ * is algoforge_migrator.
  */
 @SpringBootTest(
-    classes = AlgoForgeApplication.class,
-    webEnvironment = SpringBootTest.WebEnvironment.MOCK
+        classes = AlgoForgeApplication.class,
+        webEnvironment = SpringBootTest.WebEnvironment.MOCK
 )
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class StrategyManagementTriggerIsolationTest {
@@ -71,14 +76,21 @@ class StrategyManagementTriggerIsolationTest {
     private static String disposableRuntimePassword;
     private static String disposableMigratorPassword;
 
-    @Autowired private DataSource dataSource;
-    @Autowired private EntityManager entityManager;
+    @Autowired
+    private DataSource dataSource;
+    @Autowired
+    private EntityManager entityManager;
 
-    @Autowired private UserRepository userRepository;
-    @Autowired private StrategyRepository strategyRepository;
-    @Autowired private StrategyVersionRepository strategyVersionRepository;
-    @Autowired private StrategyParameterRepository strategyParameterRepository;
-    @Autowired private AuditLogRepository auditLogRepository;
+    @Autowired
+    private UserRepository userRepository;
+    @Autowired
+    private StrategyRepository strategyRepository;
+    @Autowired
+    private StrategyVersionRepository strategyVersionRepository;
+    @Autowired
+    private StrategyParameterRepository strategyParameterRepository;
+    @Autowired
+    private AuditLogRepository auditLogRepository;
 
     @BeforeAll
     static void startDisposableMySql() throws Exception {
@@ -98,30 +110,30 @@ class StrategyManagementTriggerIsolationTest {
         ephemeralPort = allocateEphemeralPort();
 
         ProcessBuilder initPb = new ProcessBuilder(
-            mysqldExe.toString(),
-            "--no-defaults",
-            "--initialize-insecure",
-            "--basedir=" + mysqlBasedir,
-            "--datadir=" + dataDir
+                mysqldExe.toString(),
+                "--no-defaults",
+                "--initialize-insecure",
+                "--basedir=" + mysqlBasedir,
+                "--datadir=" + dataDir
         );
         initPb.redirectErrorStream(true);
         initPb.redirectOutput(logFile.toFile());
         Process initProcess = initPb.start();
         if (!initProcess.waitFor(60, TimeUnit.SECONDS) || initProcess.exitValue() != 0) {
             throw new IllegalStateException(
-                "Failed to initialize disposable MySQL data dir: " + readLogTail(logFile)
+                    "Failed to initialize disposable MySQL data dir: " + readLogTail(logFile)
             );
         }
 
         ProcessBuilder serverPb = new ProcessBuilder(
-            mysqldExe.toString(),
-            "--no-defaults",
-            "--basedir=" + mysqlBasedir,
-            "--datadir=" + dataDir,
-            "--port=" + ephemeralPort,
-            "--bind-address=127.0.0.1",
-            "--log-bin-trust-function-creators=1",
-            "--mysqlx=0"
+                mysqldExe.toString(),
+                "--no-defaults",
+                "--basedir=" + mysqlBasedir,
+                "--datadir=" + dataDir,
+                "--port=" + ephemeralPort,
+                "--bind-address=127.0.0.1",
+                "--log-bin-trust-function-creators=1",
+                "--mysqlx=0"
         );
         serverPb.redirectErrorStream(true);
         serverPb.redirectOutput(logFile.toFile());
@@ -146,7 +158,7 @@ class StrategyManagementTriggerIsolationTest {
     @DynamicPropertySource
     static void overrideDatasources(DynamicPropertyRegistry registry) {
         String runtimeUrl = "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/" + DISPOSABLE_DB
-            + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
+                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
         registry.add("spring.datasource.url", () -> runtimeUrl);
         registry.add("spring.datasource.username", () -> "algoforge_app");
         registry.add("spring.datasource.password", () -> disposableRuntimePassword);
@@ -169,7 +181,7 @@ class StrategyManagementTriggerIsolationTest {
             }
             // In MySQL 8.0, a CRUD-only user lacking TRIGGER sees 0 rows in information_schema.TRIGGERS
             try (ResultSet rs = stmt.executeQuery(
-                "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '" + DISPOSABLE_DB + "'"
+                    "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '" + DISPOSABLE_DB + "'"
             )) {
                 assertTrue(rs.next());
                 assertEquals(0, rs.getInt(1));
@@ -177,17 +189,15 @@ class StrategyManagementTriggerIsolationTest {
         }
 
         String migratorUrl = "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/" + DISPOSABLE_DB
-            + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC";
+                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC";
         try (
-            Connection migConn = DriverManager.getConnection(migratorUrl, "algoforge_migrator", disposableMigratorPassword);
-            Statement stmt = migConn.createStatement()
-        ) {
+                Connection migConn = DriverManager.getConnection(migratorUrl, "algoforge_migrator", disposableMigratorPassword); Statement stmt = migConn.createStatement()) {
             try (ResultSet rs = stmt.executeQuery(
-                "SELECT COUNT(*), COUNT(DISTINCT DEFINER), MIN(DEFINER) "
+                    "SELECT COUNT(*), COUNT(DISTINCT DEFINER), MIN(DEFINER) "
                     + "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '" + DISPOSABLE_DB + "'"
             )) {
                 assertTrue(rs.next());
-                assertEquals(24, rs.getInt(1));
+                assertEquals(55, rs.getInt(1));
                 assertEquals(1, rs.getInt(2));
                 assertEquals("algoforge_migrator@127.0.0.1", rs.getString(3));
             }
@@ -244,18 +254,18 @@ class StrategyManagementTriggerIsolationTest {
         // Attempting to mutate spec_sha256 on immutable version is blocked by V11 trigger
         Long versionId = version.getId();
         Long paramId = param.getId();
-        assertThrows(PersistenceException.class, () ->
-            entityManager.createNativeQuery("UPDATE strategy_versions SET spec_sha256 = :sha WHERE id = :id")
-                .setParameter("sha", "b".repeat(64))
-                .setParameter("id", versionId)
-                .executeUpdate()
+        assertThrows(PersistenceException.class, ()
+                -> entityManager.createNativeQuery("UPDATE strategy_versions SET spec_sha256 = :sha WHERE id = :id")
+                        .setParameter("sha", "b".repeat(64))
+                        .setParameter("id", versionId)
+                        .executeUpdate()
         );
 
         // Attempting to insert or update child strategy_parameters after lock is blocked by V11 trigger
-        assertThrows(PersistenceException.class, () ->
-            entityManager.createNativeQuery("UPDATE strategy_parameters SET param_value = '21' WHERE id = :id")
-                .setParameter("id", paramId)
-                .executeUpdate()
+        assertThrows(PersistenceException.class, ()
+                -> entityManager.createNativeQuery("UPDATE strategy_parameters SET param_value = '21' WHERE id = :id")
+                        .setParameter("id", paramId)
+                        .executeUpdate()
         );
 
         // Verify append-only audit_logs trigger also executes via CRUD-only runtime user
@@ -269,10 +279,10 @@ class StrategyManagementTriggerIsolationTest {
         audit.setCorrelationId("corr-trg-test");
         audit = auditLogRepository.saveAndFlush(audit);
         Long auditId = audit.getId();
-        assertThrows(PersistenceException.class, () ->
-            entityManager.createNativeQuery("UPDATE audit_logs SET action_summary = 'tampered' WHERE id = :id")
-                .setParameter("id", auditId)
-                .executeUpdate()
+        assertThrows(PersistenceException.class, ()
+                -> entityManager.createNativeQuery("UPDATE audit_logs SET action_summary = 'tampered' WHERE id = :id")
+                        .setParameter("id", auditId)
+                        .executeUpdate()
         );
     }
 
@@ -285,13 +295,11 @@ class StrategyManagementTriggerIsolationTest {
                 throw new IllegalStateException("Disposable mysqld exited prematurely: " + readLogTail(logFile));
             }
             try (
-                Connection conn = DriverManager.getConnection(adminUrl, "root", "");
-                Statement stmt = conn.createStatement()
-            ) {
+                    Connection conn = DriverManager.getConnection(adminUrl, "root", ""); Statement stmt = conn.createStatement()) {
                 stmt.execute("CREATE DATABASE IF NOT EXISTS " + DISPOSABLE_DB + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
                 stmt.execute("CREATE USER 'algoforge_migrator'@'127.0.0.1' IDENTIFIED BY '" + disposableMigratorPassword + "'");
                 stmt.execute(
-                    "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, "
+                        "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, "
                         + "CREATE VIEW, SHOW VIEW, TRIGGER ON " + DISPOSABLE_DB + ".* TO 'algoforge_migrator'@'127.0.0.1'"
                 );
                 stmt.execute("CREATE USER 'algoforge_app'@'127.0.0.1' IDENTIFIED BY '" + disposableRuntimePassword + "'");
@@ -304,7 +312,7 @@ class StrategyManagementTriggerIsolationTest {
             }
         }
         throw new IllegalStateException(
-            "Disposable MySQL failed to become ready on port " + port + ": " + readLogTail(logFile), lastError
+                "Disposable MySQL failed to become ready on port " + port + ": " + readLogTail(logFile), lastError
         );
     }
 
@@ -340,29 +348,27 @@ class StrategyManagementTriggerIsolationTest {
         Process proc = mysqldProcess;
         if (proc != null && proc.isAlive()) {
             try (
-                Connection conn = DriverManager.getConnection(
-                    "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/?useSSL=false&allowPublicKeyRetrieval=true",
-                    "root",
-                    ""
-                );
-                Statement stmt = conn.createStatement()
-            ) {
-                stmt.execute("SHUTDOWN");
-            } catch (Exception ignored) {
-                // Fall back to process termination
-            }
-            try {
-                if (!proc.waitFor(10, TimeUnit.SECONDS)) {
-                    proc.destroy();
-                    if (!proc.waitFor(5, TimeUnit.SECONDS)) {
-                        proc.destroyForcibly();
-                        proc.waitFor(5, TimeUnit.SECONDS);
+                    Connection conn = DriverManager.getConnection(
+                            "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/?useSSL=false&allowPublicKeyRetrieval=true",
+                            "root",
+                            ""
+                    ); Statement stmt = conn.createStatement()) {
+                        stmt.execute("SHUTDOWN");
+                    } catch (Exception ignored) {
+                        // Fall back to process termination
                     }
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                proc.destroyForcibly();
-            }
+                    try {
+                        if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+                            proc.destroy();
+                            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                                proc.destroyForcibly();
+                                proc.waitFor(5, TimeUnit.SECONDS);
+                            }
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        proc.destroyForcibly();
+                    }
         }
         Path root = tempRoot;
         if (root != null && Files.exists(root)) {

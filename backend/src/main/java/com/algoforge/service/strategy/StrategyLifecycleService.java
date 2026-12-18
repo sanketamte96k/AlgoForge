@@ -11,9 +11,11 @@ import com.algoforge.entity.StrategyVersionEntity;
 import com.algoforge.entity.UserEntity;
 import com.algoforge.entity.ValidationApprovalEntity;
 import com.algoforge.entity.ValidationResultEntity;
+import com.algoforge.entity.ValidationRunEntity;
 import com.algoforge.enums.ApprovalDecision;
 import com.algoforge.enums.AuditActorType;
 import com.algoforge.enums.BacktestStatus;
+import com.algoforge.enums.QualificationStatus;
 import com.algoforge.enums.SecurityEventOutcome;
 import com.algoforge.enums.SecurityEventSeverity;
 import com.algoforge.enums.StrategyLifecycleState;
@@ -306,12 +308,10 @@ public class StrategyLifecycleService {
                 }
                 requireAnyPermission(grantedAuthorities, Set.of(RbacConstants.PERM_STRATEGY_DEPLOY_PAPER));
                 StrategyMapper.enforceOwner(strategy, actor.getId());
-                if (validationRunRepository.findByStrategyVersion_IdAndOverallOutcomeOrderByCreatedAtUtcDescIdDesc(
-                    version.getId(), ValidationOutcome.PASS, PageRequest.of(0, 1)
-                ).isEmpty()) {
+                if (!isEligibleForPaperDeployment(version.getId())) {
                     throw new BusinessRuleViolationException(
                         "VALIDATION_PASS_REQUIRED",
-                        "A PASS validation run is required before deploying to PAPER_TRADING."
+                        "A qualifying validation run (PASS or Stages A-C completed) is required before deploying to PAPER_TRADING."
                     );
                 }
             }
@@ -362,12 +362,10 @@ public class StrategyLifecycleService {
                 }
                 requireAnyPermission(grantedAuthorities, Set.of(RbacConstants.PERM_STRATEGY_DEPLOY_PAPER));
                 StrategyMapper.enforceOwner(strategy, actor.getId());
-                if (validationRunRepository.findByStrategyVersion_IdAndOverallOutcomeOrderByCreatedAtUtcDescIdDesc(
-                    version.getId(), ValidationOutcome.PASS, PageRequest.of(0, 1)
-                ).isEmpty()) {
+                if (!isEligibleForPaperDeployment(version.getId())) {
                     throw new BusinessRuleViolationException(
                         "VALIDATION_PASS_REQUIRED",
-                        "Cannot resume PAPER_TRADING without a passing validation run."
+                        "Cannot resume PAPER_TRADING without a qualifying validation run."
                     );
                 }
             }
@@ -428,6 +426,29 @@ public class StrategyLifecycleService {
             approval.setDecidedAtUtc(now);
             validationApprovalRepository.saveAndFlush(approval);
         }
+    }
+
+    private boolean isEligibleForPaperDeployment(Long versionId) {
+        Instant now = utcClock.instant();
+        List<ValidationRunEntity> recentRuns = validationRunRepository
+            .findByStrategyVersion_IdOrderByCreatedAtUtcDescIdDesc(versionId, PageRequest.of(0, 1))
+            .getContent();
+        if (recentRuns.isEmpty()) {
+            return false;
+        }
+        ValidationRunEntity latest = recentRuns.get(0);
+        if (latest.getExpiresAtUtc() != null && latest.getExpiresAtUtc().isBefore(now)) {
+            return false;
+        }
+        QualificationStatus qStatus = latest.getQualificationStatus();
+        if (qStatus == QualificationStatus.PENDING_PAPER_TRADING
+            || qStatus == QualificationStatus.PAPER_TRADING_IN_PROGRESS
+            || qStatus == QualificationStatus.READY_FOR_INDEPENDENT_REVIEW
+            || qStatus == QualificationStatus.APPROVED_FOR_DEPLOYMENT_REVIEW) {
+            return true;
+        }
+        return latest.getOverallOutcome() == ValidationOutcome.PASS
+            && qStatus == QualificationStatus.NOT_SUBMITTED;
     }
 
     private static void requireAnyPermission(Set<String> grantedAuthorities, Set<String> requiredAny) {

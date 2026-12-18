@@ -57,6 +57,16 @@ public class BacktestRunEntity {
     @Column(name = "correlation_id", nullable = false, unique = true, length = 64)
     private String correlationId;
 
+    @Column(name = "idempotency_key", length = 128)
+    private String idempotencyKey;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(name = "strategy_spec_hash", length = 64, columnDefinition = "CHAR(64)")
+    private String strategySpecHash;
+
+    @Column(name = "is_degraded", nullable = false)
+    private Boolean isDegraded = Boolean.FALSE;
+
     @Column(name = "started_at_utc")
     private Instant startedAtUtc;
 
@@ -147,6 +157,30 @@ public class BacktestRunEntity {
 
     public void setCorrelationId(String correlationId) {
         this.correlationId = correlationId;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public void setIdempotencyKey(String idempotencyKey) {
+        this.idempotencyKey = idempotencyKey;
+    }
+
+    public String getStrategySpecHash() {
+        return strategySpecHash;
+    }
+
+    public void setStrategySpecHash(String strategySpecHash) {
+        this.strategySpecHash = strategySpecHash;
+    }
+
+    public Boolean getIsDegraded() {
+        return isDegraded;
+    }
+
+    public void setIsDegraded(Boolean isDegraded) {
+        this.isDegraded = isDegraded;
     }
 
     public Instant getStartedAtUtc() {

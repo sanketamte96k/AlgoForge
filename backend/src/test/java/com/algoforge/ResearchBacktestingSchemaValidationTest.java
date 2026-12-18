@@ -15,6 +15,7 @@ import com.algoforge.entity.ResearchExperimentEntity;
 import com.algoforge.entity.WalkForwardRunEntity;
 import com.algoforge.enums.AsyncJobStatus;
 import com.algoforge.enums.BacktestStatus;
+import com.algoforge.enums.HistoricalDataJobStatus;
 import com.algoforge.enums.StrategyTimeframe;
 import com.algoforge.repository.BacktestConfigurationRepository;
 import com.algoforge.repository.BacktestEquitySnapshotRepository;
@@ -38,10 +39,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * Runs live read-only Hibernate schema validation (ddl-auto=validate) for all 10 V4
- * Research & Backtesting entities alongside V1-V3 against algoforge_dev.
+ * Runs read-only Hibernate schema validation (ddl-auto=validate) for all 10 V4
+ * Research &amp; Backtesting entities against an isolated disposable MySQL instance (V1-V13).
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -52,6 +55,11 @@ import org.springframework.core.env.Environment;
     }
 )
 class ResearchBacktestingSchemaValidationTest {
+
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private Environment environment;
@@ -167,7 +175,7 @@ class ResearchBacktestingSchemaValidationTest {
         assertEquals(0L, outOfSampleResultRepository.count());
 
         assertTrue(researchExperimentRepository.findByUser_IdOrderByCreatedAtUtcDesc(1L).isEmpty());
-        assertTrue(historicalDataJobRepository.findByJobStatus(AsyncJobStatus.QUEUED).isEmpty());
+        assertTrue(historicalDataJobRepository.findByJobStatus(HistoricalDataJobStatus.QUEUED).isEmpty());
         assertTrue(historicalCandleRepository.findByInstrument_IdAndTimeframeOrderByOpenTimeUtcDesc(1L, StrategyTimeframe.H1).isEmpty());
         assertTrue(backtestRunRepository.findByStrategyVersion_IdAndStatusOrderByCreatedAtUtcDesc(1L, BacktestStatus.QUEUED).isEmpty());
         assertTrue(backtestConfigurationRepository.findByBacktestRun_Id(1L).isEmpty());

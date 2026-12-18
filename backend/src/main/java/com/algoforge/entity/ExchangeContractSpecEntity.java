@@ -106,6 +106,18 @@ public class ExchangeContractSpecEntity {
     @Column(name = "spec_verified", nullable = false)
     private Boolean specVerified = Boolean.FALSE;
 
+    @Column(name = "exchange_product_id")
+    private Long exchangeProductId;
+
+    @Column(name = "product_state", length = 32)
+    private String productState;
+
+    @Column(name = "trading_status", length = 32)
+    private String tradingStatus;
+
+    @Column(name = "last_synced_at_utc")
+    private Instant lastSyncedAtUtc;
+
     @Column(name = "effective_from_utc", nullable = false)
     private Instant effectiveFromUtc;
 
@@ -327,6 +339,38 @@ public class ExchangeContractSpecEntity {
 
     public void setSpecVerified(Boolean specVerified) {
         this.specVerified = specVerified;
+    }
+
+    public Long getExchangeProductId() {
+        return exchangeProductId;
+    }
+
+    public void setExchangeProductId(Long exchangeProductId) {
+        this.exchangeProductId = exchangeProductId;
+    }
+
+    public String getProductState() {
+        return productState;
+    }
+
+    public void setProductState(String productState) {
+        this.productState = productState;
+    }
+
+    public String getTradingStatus() {
+        return tradingStatus;
+    }
+
+    public void setTradingStatus(String tradingStatus) {
+        this.tradingStatus = tradingStatus;
+    }
+
+    public Instant getLastSyncedAtUtc() {
+        return lastSyncedAtUtc;
+    }
+
+    public void setLastSyncedAtUtc(Instant lastSyncedAtUtc) {
+        this.lastSyncedAtUtc = lastSyncedAtUtc;
     }
 
     public Instant getEffectiveFromUtc() {

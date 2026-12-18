@@ -54,8 +54,11 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Orchestrates paper trading sessions (start/pause/resume/stop/status), strict 10-step strategy
@@ -73,8 +76,13 @@ public class PaperTradingService {
     private final PaperOrderRepository paperOrderRepository;
     private final PortfolioRiskManager portfolioRiskManager;
     private final PaperOrderService paperOrderService;
+    private final PaperMarketDataHealthService marketDataHealthService;
+    private final PaperOperationalReconciliationService reconciliationService;
+    private final PaperEvidenceCollectionService evidenceService;
+    private final ObjectMapper objectMapper;
     private final SecurityAuditService securityAuditService;
     private final TransactionTemplate readOnlyTxTemplate;
+    private final TransactionTemplate requiresNewTxTemplate;
     private final Clock utcClock;
     private final long maxMarketDataAgeSeconds;
 
@@ -88,6 +96,10 @@ public class PaperTradingService {
         PaperOrderRepository paperOrderRepository,
         PortfolioRiskManager portfolioRiskManager,
         PaperOrderService paperOrderService,
+        PaperMarketDataHealthService marketDataHealthService,
+        PaperOperationalReconciliationService reconciliationService,
+        PaperEvidenceCollectionService evidenceService,
+        ObjectMapper objectMapper,
         SecurityAuditService securityAuditService,
         PlatformTransactionManager transactionManager,
         Clock utcClock,
@@ -102,9 +114,15 @@ public class PaperTradingService {
         this.paperOrderRepository = paperOrderRepository;
         this.portfolioRiskManager = portfolioRiskManager;
         this.paperOrderService = paperOrderService;
+        this.marketDataHealthService = marketDataHealthService;
+        this.reconciliationService = reconciliationService;
+        this.evidenceService = evidenceService;
+        this.objectMapper = objectMapper;
         this.securityAuditService = securityAuditService;
         this.readOnlyTxTemplate = new TransactionTemplate(transactionManager);
         this.readOnlyTxTemplate.setReadOnly(true);
+        this.requiresNewTxTemplate = new TransactionTemplate(transactionManager);
+        this.requiresNewTxTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.utcClock = utcClock;
         this.maxMarketDataAgeSeconds = maxMarketDataAgeSeconds;
     }
@@ -171,7 +189,22 @@ public class PaperTradingService {
         session.setLeverage(lev);
         session.setRiskPerTradePct(riskPct);
         session.setStartedAtUtc(nowUtc);
+        session.setConfigSnapshotJson(serializeSessionConfigSnapshot(portfolio, version, riskConfig, lev, riskPct));
         PaperTradingSessionEntity saved = sessionRepository.saveAndFlush(session);
+
+        evidenceService.recordEvidence(
+            portfolio, saved, version,
+            "SESSION_STARTED",
+            saved.getExternalUuid().toString(),
+            corrId,
+            Map.of(
+                "leverage", lev.toPlainString(),
+                "riskPerTradePct", riskPct.toPlainString(),
+                "strategyVersionUuid", version.getExternalUuid().toString(),
+                "specSha256", version.getSpecSha256()
+            ),
+            null
+        );
 
         securityAuditService.recordSecurityAndAudit(
             actor, AuditActorType.USER, null,
@@ -193,6 +226,10 @@ public class PaperTradingService {
         String sourceIp,
         String correlationId
     ) {
+        Long portfolioId = sessionRepository.findPortfolioIdByExternalUuid(sessionUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
+        portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
         PaperTradingSessionEntity session = sessionRepository.findByExternalUuidForUpdate(sessionUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
         PaperTradingSupport.enforcePortfolioOwner(session.getPortfolio(), actorUserId, "Only the owner may pause paper sessions.");
@@ -201,6 +238,14 @@ public class PaperTradingService {
         }
         session.setSessionStatus(PaperSessionStatus.PAUSED);
         PaperTradingSessionEntity saved = sessionRepository.saveAndFlush(session);
+        evidenceService.recordEvidence(
+            saved.getPortfolio(), saved, saved.getStrategyVersion(),
+            "SESSION_PAUSED",
+            saved.getExternalUuid().toString(),
+            PaperTradingSupport.resolveCorrelationId(correlationId),
+            Map.of("reason", request.reason().trim()),
+            null
+        );
 
         securityAuditService.recordSecurityAndAudit(
             session.getPortfolio().getUser(), AuditActorType.USER, null,
@@ -222,6 +267,10 @@ public class PaperTradingService {
         String sourceIp,
         String correlationId
     ) {
+        Long portfolioId = sessionRepository.findPortfolioIdByExternalUuid(sessionUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
+        portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
         PaperTradingSessionEntity session = sessionRepository.findByExternalUuidForUpdate(sessionUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
         PaperTradingSupport.enforcePortfolioOwner(session.getPortfolio(), actorUserId, "Only the owner may resume paper sessions.");
@@ -235,6 +284,14 @@ public class PaperTradingService {
 
         session.setSessionStatus(PaperSessionStatus.RUNNING);
         PaperTradingSessionEntity saved = sessionRepository.saveAndFlush(session);
+        evidenceService.recordEvidence(
+            saved.getPortfolio(), saved, saved.getStrategyVersion(),
+            "SESSION_RESUMED",
+            saved.getExternalUuid().toString(),
+            PaperTradingSupport.resolveCorrelationId(correlationId),
+            Map.of("reason", request.reason().trim()),
+            null
+        );
 
         securityAuditService.recordSecurityAndAudit(
             session.getPortfolio().getUser(), AuditActorType.USER, null,
@@ -259,6 +316,10 @@ public class PaperTradingService {
     ) {
         Instant nowUtc = utcClock.instant();
         String corrId = PaperTradingSupport.resolveCorrelationId(correlationId);
+        Long portfolioId = sessionRepository.findPortfolioIdByExternalUuid(sessionUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
+        portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
         PaperTradingSessionEntity session = sessionRepository.findByExternalUuidForUpdate(sessionUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
         PaperTradingSupport.enforcePortfolioOwner(session.getPortfolio(), actorUserId, "Only the owner may stop paper sessions.");
@@ -281,6 +342,14 @@ public class PaperTradingService {
         session.setSessionStatus(PaperSessionStatus.STOPPED);
         session.setStoppedAtUtc(nowUtc);
         PaperTradingSessionEntity saved = sessionRepository.saveAndFlush(session);
+        evidenceService.recordEvidence(
+            saved.getPortfolio(), saved, saved.getStrategyVersion(),
+            "SESSION_STOPPED",
+            saved.getExternalUuid().toString(),
+            corrId,
+            Map.of("reason", request.reason().trim(), "cancelledOrders", pendingOrders.size()),
+            null
+        );
 
         securityAuditService.recordSecurityAndAudit(
             session.getPortfolio().getUser(), AuditActorType.USER, null,
@@ -313,6 +382,9 @@ public class PaperTradingService {
         EntryPrecheckContext ctx = readOnlyTxTemplate.execute(
             status -> precheckEntry(request, actorUserId, nowUtc)
         );
+        if (ctx != null && ctx.existingReplay() != null) {
+            return ctx.existingReplay();
+        }
 
         BigDecimal estimatedFeeRate = request.costAssumptions().configuredFeeRateBps()
             .divide(PaperTradingSupport.TEN_THOUSAND, 12, RoundingMode.HALF_UP);
@@ -350,8 +422,37 @@ public class PaperTradingService {
             );
         }
 
-        // Step 10: Persist paper order atomically verifying reservation cannot be bypassed
-        return paperOrderService.createApprovedEntryOrder(request, riskDecision, actorUserId, sourceIp, corrId);
+        // Step 10: Persist paper order atomically verifying reservation cannot be bypassed.
+        // If authoritative persistence checks fail after provisional reservation in Step 8,
+        // release the provisional reservation cleanly so zero PENDING reservation leaks.
+        String cleanIdemp = request.idempotencyKey().trim();
+        PaperOrderResponse orderResp;
+        try {
+            orderResp = paperOrderService.createApprovedEntryOrder(request, riskDecision, actorUserId, sourceIp, corrId);
+        } catch (RuntimeException ex) {
+            releaseProvisionalReservationOnRejection(
+                ctx.portfolioUuid(), cleanIdemp, actorUserId, authorities, sourceIp, corrId
+            );
+            throw ex;
+        }
+        PortfolioEntity portRef = portfolioRepository.findByExternalUuid(ctx.portfolioUuid()).orElse(null);
+        PaperTradingSessionEntity sessRef = sessionRepository.findByExternalUuid(MappingSupport.parseUuid(request.sessionUuid(), "sessionUuid")).orElse(null);
+        if (portRef != null && sessRef != null) {
+            evidenceService.recordEvidence(
+                portRef, sessRef, sessRef.getStrategyVersion(),
+                "ORDER_SUBMITTED",
+                orderResp.externalUuid(),
+                corrId,
+                Map.of(
+                    "instrumentSymbol", orderResp.instrumentSymbol(),
+                    "direction", orderResp.direction().name(),
+                    "quantity", orderResp.quantity().toPlainString(),
+                    "requestedPrice", orderResp.requestedPrice().toPlainString()
+                ),
+                null
+            );
+        }
+        return orderResp;
     }
 
     @PreAuthorize("hasAuthority('PAPER_TRADE_EXECUTE')")
@@ -433,19 +534,113 @@ public class PaperTradingService {
             request.marketObservation(), nowUtc, maxMarketDataAgeSeconds, null
         );
 
+        String cleanIdemp = request.idempotencyKey().trim();
+        var existingOpt = paperOrderRepository.findByIdempotencyKey(cleanIdemp);
+        if (existingOpt.isPresent()) {
+            PaperOrderEntity existing = existingOpt.get();
+            paperOrderService.enforceNotAmbiguous(existing);
+            if (existing.getPaperTradingSession().getId().equals(session.getId())
+                && existing.getInstrument().getId().equals(instrument.getId())
+                && existing.getDirection() == request.direction()
+                && existing.getQuantity().compareTo(request.quantity()) == 0) {
+                // Step 6b: Enforce fail-closed market-data health & accounting reconciliation gates for new entries
+        marketDataHealthService.assertHealthyForEntry(instrument);
+        reconciliationService.assertPortfolioNotBlocked(portfolio.getId());
+
+        return new EntryPrecheckContext(
+                    portfolio.getExternalUuid(),
+                    version.getExternalUuid(),
+                    instrument.getExternalUuid(),
+                    session.getLeverage(),
+                    PaperTradingSupport.toOrderResponse(existing, false)
+                );
+            }
+            throw new DuplicateResourceException(
+                "DUPLICATE_PAPER_ORDER_IDEMPOTENCY",
+                "Idempotency key already used with different payload."
+            );
+        }
+
+        // Step 6b: Enforce fail-closed market-data health & accounting reconciliation gates for new entries
+        marketDataHealthService.assertHealthyForEntry(instrument);
+        reconciliationService.assertPortfolioNotBlocked(portfolio.getId());
+
         return new EntryPrecheckContext(
             portfolio.getExternalUuid(),
             version.getExternalUuid(),
             instrument.getExternalUuid(),
-            session.getLeverage()
+            session.getLeverage(),
+            null
         );
+    }
+
+    private void releaseProvisionalReservationOnRejection(
+        UUID portfolioUuid,
+        String cleanIdempKey,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String corrId
+    ) {
+        try {
+            requiresNewTxTemplate.executeWithoutResult(st -> {
+                if (paperOrderRepository.findByIdempotencyKeyForUpdate(cleanIdempKey).isPresent()) {
+                    return;
+                }
+                PortfolioEntity lockedPortfolio = portfolioRepository.findByExternalUuidForUpdate(portfolioUuid)
+                    .orElse(null);
+                if (lockedPortfolio == null) {
+                    return;
+                }
+                portfolioRiskManager.releasePaperReservationIfActive(
+                    lockedPortfolio,
+                    cleanIdempKey,
+                    "Released provisional risk reservation after authoritative entry rejection",
+                    actorUserId,
+                    authorities,
+                    sourceIp,
+                    corrId
+                );
+            });
+        } catch (RuntimeException ignored) {
+            // Preserve the primary business rejection exception cleanly.
+        }
+    }
+
+    private String serializeSessionConfigSnapshot(
+        PortfolioEntity portfolio,
+        StrategyVersionEntity version,
+        RiskConfigurationEntity riskConfig,
+        BigDecimal leverage,
+        BigDecimal riskPerTradePct
+    ) {
+        Map<String, Object> snap = new java.util.LinkedHashMap<>();
+        snap.put("portfolioUuid", portfolio.getExternalUuid().toString());
+        snap.put("strategyVersionUuid", version.getExternalUuid().toString());
+        snap.put("versionSemver", version.getVersionSemver());
+        snap.put("specSha256", version.getSpecSha256());
+        snap.put("riskConfigurationUuid", riskConfig.getExternalUuid().toString());
+        snap.put("leverage", leverage);
+        snap.put("riskPerTradePct", riskPerTradePct);
+        snap.put("dailyLossLimitPct", riskConfig.getDailyLossLimitPct());
+        snap.put("emergencyLossLimitPct", riskConfig.getEmergencyLossLimitPct());
+        snap.put("maxPortfolioDrawdownPct", riskConfig.getMaxPortfolioDrawdownPct());
+        snap.put("maxMarginUtilizationPct", riskConfig.getMaxMarginUtilizationPct());
+        snap.put("tradingDayTimezone", riskConfig.getTradingDayTimezone());
+        snap.put("simulationLabel", PaperTradingSupport.SIMULATION_LABEL);
+        try {
+            return objectMapper.writeValueAsString(snap);
+        } catch (JacksonException ex) {
+            return "{}";
+        }
     }
 
     private record EntryPrecheckContext(
         UUID portfolioUuid,
         UUID strategyVersionUuid,
         UUID instrumentUuid,
-        BigDecimal sessionLeverage
+        BigDecimal sessionLeverage,
+        PaperOrderResponse existingReplay
     ) {
     }
 }

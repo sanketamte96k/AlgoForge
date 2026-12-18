@@ -39,6 +39,23 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEventEntity, 
     )
     List<OutboxEventEntity> claimPendingBatchForUpdateSkipLocked(@Param("limit") int limit);
 
+    @Query(
+        value = """
+            SELECT *
+              FROM outbox_events
+             WHERE aggregate_type = :aggregateType
+               AND publish_status = 'PENDING'
+             ORDER BY created_at_utc ASC, id ASC
+             LIMIT :limit
+            FOR UPDATE SKIP LOCKED
+            """,
+        nativeQuery = true
+    )
+    List<OutboxEventEntity> claimPendingBatchByAggregateTypeForUpdateSkipLocked(
+        @Param("aggregateType") String aggregateType,
+        @Param("limit") int limit
+    );
+
     /**
      * @deprecated Unbounded read-only outbox scan; for queue monitoring use
      *     {@link #findByPublishStatusOrderByCreatedAtUtcAscIdAsc(OutboxPublishStatus, Pageable)}
@@ -80,5 +97,28 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEventEntity, 
         OutboxPublishStatus publishStatus,
         Long afterId,
         Pageable pageable
+    );
+
+    long countByAggregateTypeAndPublishStatus(String aggregateType, OutboxPublishStatus publishStatus);
+
+    boolean existsByAggregateTypeAndAggregateIdAndPublishStatus(
+        String aggregateType,
+        Long aggregateId,
+        OutboxPublishStatus publishStatus
+    );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        SELECT oe
+          FROM OutboxEventEntity oe
+         WHERE oe.aggregateType = :aggregateType
+           AND oe.aggregateId = :aggregateId
+           AND oe.publishStatus = :publishStatus
+         ORDER BY oe.id ASC
+        """)
+    List<OutboxEventEntity> findByAggregateTypeAndAggregateIdAndPublishStatusOrderByIdAscForUpdate(
+        @Param("aggregateType") String aggregateType,
+        @Param("aggregateId") Long aggregateId,
+        @Param("publishStatus") OutboxPublishStatus publishStatus
     );
 }

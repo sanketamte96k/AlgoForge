@@ -1,5 +1,5 @@
 import { Database, Info, Lock, ShieldOff } from 'lucide-react'
-import { SUPPORTED_EXCHANGE_INSTRUMENTS } from '../../services/mockSettingsData'
+import { PLANNED_EXCHANGE_METADATA } from '../../config/uiSettings'
 import { ChartCard } from '../ChartCard'
 import { StatusIndicator } from '../StatusIndicator'
 
@@ -48,7 +48,7 @@ export function ExchangeSecurityDataSettings({
               <div className="flex justify-between">
                 <span className="text-slate-400">Target Venue</span>
                 <span className="font-semibold text-slate-100">
-                  Delta Exchange India (Planned)
+                  {PLANNED_EXCHANGE_METADATA.venueName}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -71,25 +71,21 @@ export function ExchangeSecurityDataSettings({
 
             <div className="rounded-xl border border-[#252c38] bg-[#181d26] p-4">
               <h3 className="font-semibold uppercase tracking-wider text-slate-300">
-                Supported Instruments (Planned)
+                Exchange Execution Policy
               </h3>
-              <ul className="mt-2.5 space-y-2">
-                {SUPPORTED_EXCHANGE_INSTRUMENTS.map((inst) => (
-                  <li
-                    key={inst.pair}
-                    className="flex items-center justify-between rounded-lg border border-[#252c38] bg-[#13171e] px-3 py-2"
-                  >
-                    <div>
-                      <span className="font-mono font-semibold text-slate-100">
-                        {inst.pair}
-                      </span>
-                      <span className="ml-2 text-slate-400">{inst.asset}</span>
-                    </div>
-                    <span className="rounded border border-[#252c38] bg-[#181d26] px-2 py-0.5 text-[10px] text-slate-400">
-                      {inst.status}
-                    </span>
-                  </li>
-                ))}
+              <ul className="mt-2.5 space-y-2 text-slate-300">
+                <li className="flex items-center justify-between rounded-lg border border-[#252c38] bg-[#13171e] px-3 py-2">
+                  <span>DELTA_EXCHANGE_ENABLED</span>
+                  <span className="font-mono text-[#f87171]">
+                    {String(PLANNED_EXCHANGE_METADATA.executionEnabled)}
+                  </span>
+                </li>
+                <li className="flex items-center justify-between rounded-lg border border-[#252c38] bg-[#13171e] px-3 py-2">
+                  <span>Market Data Feed</span>
+                  <span className="font-mono text-[#f87171]">
+                    {PLANNED_EXCHANGE_METADATA.marketDataConnected ? 'Connected' : 'NOT CONNECTED'}
+                  </span>
+                </li>
               </ul>
             </div>
           </div>

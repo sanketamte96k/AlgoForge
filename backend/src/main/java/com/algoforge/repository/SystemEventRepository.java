@@ -1,8 +1,10 @@
 package com.algoforge.repository;
 
 import com.algoforge.entity.SystemEventEntity;
+import com.algoforge.enums.SystemEventSeverity;
 import java.time.Instant;
 import java.util.List;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -41,4 +43,25 @@ public interface SystemEventRepository extends JpaRepository<SystemEventEntity, 
     List<SystemEventEntity> findByCorrelationId(String correlationId);
 
     Slice<SystemEventEntity> findByCorrelationIdOrderByIdAsc(String correlationId, Pageable pageable);
+
+    @Query("""
+        SELECT se
+          FROM SystemEventEntity se
+         WHERE (:serviceName IS NULL OR se.serviceName = :serviceName)
+           AND (:eventCode IS NULL OR se.eventCode = :eventCode)
+           AND (:severity IS NULL OR se.severity = :severity)
+           AND (:correlationId IS NULL OR se.correlationId = :correlationId)
+           AND (:fromUtc IS NULL OR se.occurredAtUtc >= :fromUtc)
+           AND (:toUtc IS NULL OR se.occurredAtUtc <= :toUtc)
+         ORDER BY se.occurredAtUtc DESC, se.id DESC
+        """)
+    Page<SystemEventEntity> findFilteredSystemEvents(
+        @Param("serviceName") String serviceName,
+        @Param("eventCode") String eventCode,
+        @Param("severity") SystemEventSeverity severity,
+        @Param("correlationId") String correlationId,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc,
+        Pageable pageable
+    );
 }

@@ -6,6 +6,7 @@ import com.algoforge.common.exception.DuplicateResourceException;
 import com.algoforge.common.exception.ResourceNotFoundException;
 import com.algoforge.common.mapping.MappingSupport;
 import com.algoforge.common.persistence.UuidV7Generator;
+import com.algoforge.entity.ExchangeContractSpecEntity;
 import com.algoforge.entity.InstrumentEntity;
 import com.algoforge.entity.OutboxEventEntity;
 import com.algoforge.entity.PaperOrderEntity;
@@ -14,6 +15,7 @@ import com.algoforge.entity.PaperTradingSessionEntity;
 import com.algoforge.entity.PortfolioEntity;
 import com.algoforge.enums.AccountScope;
 import com.algoforge.enums.AuditActorType;
+import com.algoforge.enums.EmergencyStopScope;
 import com.algoforge.enums.OrderIntent;
 import com.algoforge.enums.OrderStatus;
 import com.algoforge.enums.OrderType;
@@ -23,6 +25,8 @@ import com.algoforge.enums.PositionStatus;
 import com.algoforge.enums.SecurityEventOutcome;
 import com.algoforge.enums.SecurityEventSeverity;
 import com.algoforge.enums.TradeSide;
+import com.algoforge.repository.EmergencyStopEventRepository;
+import com.algoforge.repository.ExchangeContractSpecRepository;
 import com.algoforge.repository.InstrumentRepository;
 import com.algoforge.repository.OutboxEventRepository;
 import com.algoforge.repository.PaperOrderRepository;
@@ -35,6 +39,9 @@ import com.algoforge.service.execution.paper.dto.PaperTradingDtos.MarkPaperOrder
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperOrderResponse;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.SubmitPaperEntryRequest;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.SubmitPaperExitRequest;
+import com.algoforge.service.notification.NotificationService;
+import com.algoforge.service.notification.dto.NotificationDtos.CreateNotificationCommand;
+import com.algoforge.service.risk.ContractSpecificationValidator;
 import com.algoforge.service.risk.PortfolioRiskManager;
 import com.algoforge.service.risk.dto.RiskDtos.ReleaseRiskReservationRequest;
 import com.algoforge.service.risk.dto.RiskDtos.RiskEvaluationDecision;
@@ -43,8 +50,10 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -68,9 +77,15 @@ public class PaperOrderService {
     private final PaperPositionRepository paperPositionRepository;
     private final InstrumentRepository instrumentRepository;
     private final OutboxEventRepository outboxEventRepository;
+    private final EmergencyStopEventRepository emergencyStopRepository;
+    private final ExchangeContractSpecRepository contractSpecRepository;
     private final PortfolioRiskManager portfolioRiskManager;
+    private final PaperMarketDataHealthService marketDataHealthService;
+    private final PaperOperationalReconciliationService reconciliationService;
     private final SecurityAuditService securityAuditService;
+    private final NotificationService notificationService;
     private final Clock utcClock;
+    private final long maxMarketDataAgeSeconds;
 
     public PaperOrderService(
         PortfolioRepository portfolioRepository,
@@ -79,9 +94,15 @@ public class PaperOrderService {
         PaperPositionRepository paperPositionRepository,
         InstrumentRepository instrumentRepository,
         OutboxEventRepository outboxEventRepository,
+        EmergencyStopEventRepository emergencyStopRepository,
+        ExchangeContractSpecRepository contractSpecRepository,
         PortfolioRiskManager portfolioRiskManager,
+        PaperMarketDataHealthService marketDataHealthService,
+        PaperOperationalReconciliationService reconciliationService,
         SecurityAuditService securityAuditService,
-        Clock utcClock
+        NotificationService notificationService,
+        Clock utcClock,
+        @Value("${algoforge.paper.max-market-data-age-seconds:60}") long maxMarketDataAgeSeconds
     ) {
         this.portfolioRepository = portfolioRepository;
         this.sessionRepository = sessionRepository;
@@ -89,9 +110,15 @@ public class PaperOrderService {
         this.paperPositionRepository = paperPositionRepository;
         this.instrumentRepository = instrumentRepository;
         this.outboxEventRepository = outboxEventRepository;
+        this.emergencyStopRepository = emergencyStopRepository;
+        this.contractSpecRepository = contractSpecRepository;
         this.portfolioRiskManager = portfolioRiskManager;
+        this.marketDataHealthService = marketDataHealthService;
+        this.reconciliationService = reconciliationService;
         this.securityAuditService = securityAuditService;
+        this.notificationService = notificationService;
         this.utcClock = utcClock;
+        this.maxMarketDataAgeSeconds = maxMarketDataAgeSeconds > 0 ? maxMarketDataAgeSeconds : 60L;
     }
 
     /**
@@ -112,13 +139,33 @@ public class PaperOrderService {
         UUID sessionUuid = MappingSupport.parseUuid(request.sessionUuid(), "sessionUuid");
         UUID instrumentUuid = MappingSupport.parseUuid(request.instrumentUuid(), "instrumentUuid");
 
+        // Canonical lock order: Portfolio -> Session -> EmergencyStop -> Order -> Position -> Outbox -> MarketDataHealth
+        PortfolioEntity portfolio;
+        if (riskDecision != null && riskDecision.portfolioUuid() != null && !riskDecision.portfolioUuid().isBlank()) {
+            UUID decisionPortfolioUuid = MappingSupport.parseUuid(riskDecision.portfolioUuid(), "riskDecision.portfolioUuid");
+            portfolio = portfolioRepository.findByExternalUuidForUpdate(decisionPortfolioUuid)
+                .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
+        } else {
+            Long portId = sessionRepository.findPortfolioIdByExternalUuid(sessionUuid)
+                .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
+            portfolio = portfolioRepository.findByIdForUpdate(portId)
+                .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
+        }
         PaperTradingSessionEntity session = sessionRepository.findByExternalUuidForUpdate(sessionUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
-        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(session.getPortfolio().getId())
-            .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
+        if (!session.getPortfolio().getId().equals(portfolio.getId())) {
+            throw new BusinessRuleViolationException(
+                "SESSION_PORTFOLIO_MISMATCH",
+                "Paper session does not belong to risk-evaluated portfolio."
+            );
+        }
+
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may create paper orders.");
         if (portfolio.getAccountScope() != AccountScope.PAPER) {
             throw new BusinessRuleViolationException("PAPER_SCOPE_REQUIRED", "Paper orders cannot target LIVE portfolios.");
+        }
+        if (!Boolean.TRUE.equals(portfolio.getIsActive())) {
+            throw new BusinessRuleViolationException("PORTFOLIO_INACTIVE", "Cannot submit paper entry orders on a disabled portfolio.");
         }
         if (session.getSessionStatus() != PaperSessionStatus.RUNNING) {
             throw new BusinessRuleViolationException(
@@ -126,6 +173,20 @@ public class PaperOrderService {
                 "Cannot submit paper entry orders when session status is " + session.getSessionStatus() + "."
             );
         }
+        PaperTradingSupport.enforceStrategyEligibleForPaper(session.getStrategyVersion(), actorUserId);
+
+        // Prevent TOCTOU emergency stop activation between risk evaluation and order creation
+        if (emergencyStopRepository.existsByPortfolio_IdAndIsActiveTrue(portfolio.getId())
+            || emergencyStopRepository.existsByIsActiveTrueAndScopeIn(
+                List.of(EmergencyStopScope.GLOBAL, EmergencyStopScope.PAPER_ONLY))) {
+            throw new BusinessRuleViolationException(
+                "EMERGENCY_LOCK_ACTIVE",
+                "Cannot submit paper entry orders while an active emergency stop holds."
+            );
+        }
+
+        // Authoritative reconciliation discrepancy gate under portfolio FOR UPDATE
+        reconciliationService.assertPortfolioNotBlockedAuthoritative(portfolio.getId());
 
         InstrumentEntity instrument = instrumentRepository.findByExternalUuid(instrumentUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Instrument was not found."));
@@ -161,6 +222,33 @@ public class PaperOrderService {
         portfolioRiskManager.assertDecisionPermitsEntry(
             portfolio, session.getStrategyVersion(), instrument, cleanIdemp
         );
+
+        // Shared authoritative contract metadata and order precision enforcement at execution boundary
+        if (request.contractSpecUuid() == null || request.contractSpecUuid().isBlank()) {
+            throw new BusinessRuleViolationException(
+                "CONTRACT_SPEC_UNVERIFIED",
+                "Verified exchange contract specification UUID is required for paper entry order creation."
+            );
+        }
+        UUID specUuid = MappingSupport.parseUuid(request.contractSpecUuid(), "contractSpecUuid");
+        ExchangeContractSpecEntity spec = contractSpecRepository.findByExternalUuid(specUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Exchange contract spec was not found."));
+        ContractSpecificationValidator.validateAuthoritativeMetadata(spec, instrument, portfolio.getReportingCurrency(), nowUtc);
+        if (!Boolean.TRUE.equals(spec.getSpecVerified())) {
+            throw new BusinessRuleViolationException(
+                "CONTRACT_SPEC_UNVERIFIED",
+                "Exchange contract specification must be verified for paper entry execution."
+            );
+        }
+        ContractSpecificationValidator.validateOrderPrecision(
+            spec, request.requestedPrice(), request.stopLossPrice(), request.quantity(), true
+        );
+
+        // Authoritative observation & locked market-data health / runtime confirmation gate (leaf lock)
+        PaperTradingSupport.validateMarketObservation(
+            request.marketObservation(), nowUtc, maxMarketDataAgeSeconds, null
+        );
+        marketDataHealthService.assertHealthyForEntryAuthoritative(instrument);
 
         BigDecimal qty = MappingSupport.requireScaleAtMost(request.quantity(), 12, "quantity");
         BigDecimal reqPrice = MappingSupport.requireScaleAtMost(request.requestedPrice(), 8, "requestedPrice");
@@ -215,14 +303,29 @@ public class PaperOrderService {
     ) {
         String corrId = PaperTradingSupport.resolveCorrelationId(correlationId);
         UUID posUuid = MappingSupport.parseUuid(request.positionUuid(), "positionUuid");
-        PaperPositionEntity position = paperPositionRepository.findByExternalUuidForUpdate(posUuid)
+        // Canonical lock order: Portfolio -> Session -> Order -> Position
+        Long portfolioId = paperPositionRepository.findPortfolioIdByExternalUuid(posUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper position was not found."));
-        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(position.getPortfolio().getId())
+        Long sessionId = paperPositionRepository.findSessionIdByExternalUuid(posUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper position was not found."));
+        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(portfolioId)
             .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
+        sessionRepository.findByIdForUpdate(sessionId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
+
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may exit paper positions.");
         if (portfolio.getAccountScope() != AccountScope.PAPER) {
             throw new BusinessRuleViolationException("PAPER_SCOPE_REQUIRED", "Exit targets a non-PAPER portfolio.");
         }
+
+        String cleanIdemp = request.idempotencyKey().trim();
+        var existingOpt = paperOrderRepository.findByIdempotencyKeyForUpdate(cleanIdemp);
+        if (existingOpt.isPresent()) {
+            return PaperTradingSupport.toOrderResponse(existingOpt.get(), isAmbiguousUnknown(existingOpt.get().getId()));
+        }
+
+        PaperPositionEntity position = paperPositionRepository.findByExternalUuidForUpdate(posUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper position was not found."));
         if (position.getStatus() != PositionStatus.OPEN) {
             throw new BusinessRuleViolationException("POSITION_NOT_OPEN", "Only OPEN paper positions can be exited.");
         }
@@ -230,12 +333,6 @@ public class PaperOrderService {
         BigDecimal qty = MappingSupport.requireScaleAtMost(request.quantity(), 12, "quantity");
         if (qty.compareTo(position.getQuantity()) > 0) {
             throw new BusinessRuleViolationException("EXIT_QTY_EXCEEDS_POSITION", "Exit quantity exceeds open position quantity.");
-        }
-
-        String cleanIdemp = request.idempotencyKey().trim();
-        var existingOpt = paperOrderRepository.findByIdempotencyKeyForUpdate(cleanIdemp);
-        if (existingOpt.isPresent()) {
-            return PaperTradingSupport.toOrderResponse(existingOpt.get(), isAmbiguousUnknown(existingOpt.get().getId()));
         }
 
         TradeSide exitSide = position.getDirection() == TradeSide.LONG ? TradeSide.SHORT : TradeSide.LONG;
@@ -273,9 +370,9 @@ public class PaperOrderService {
     @Transactional
     @PreAuthorize("hasAuthority('PAPER_TRADE_EXECUTE')")
     public PaperOrderResponse acknowledgeOrder(UUID orderUuid, Long actorUserId, String sourceIp, String correlationId) {
+        PortfolioEntity portfolio = lockPortfolioAndSessionForOrder(orderUuid);
         PaperOrderEntity order = paperOrderRepository.findByExternalUuidForUpdate(orderUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
-        PortfolioEntity portfolio = order.getPaperTradingSession().getPortfolio();
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may acknowledge paper orders.");
         enforceNotAmbiguous(order);
 
@@ -306,10 +403,10 @@ public class PaperOrderService {
         String correlationId
     ) {
         String corrId = PaperTradingSupport.resolveCorrelationId(correlationId);
+        // Canonical lock order: Portfolio -> Session -> Order -> Outbox
+        PortfolioEntity portfolio = lockPortfolioAndSessionForOrder(orderUuid);
         PaperOrderEntity order = paperOrderRepository.findByExternalUuidForUpdate(orderUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
-        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(order.getPaperTradingSession().getPortfolio().getId())
-            .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may cancel paper orders.");
 
         OrderStatus prev = order.getStatus();
@@ -343,16 +440,17 @@ public class PaperOrderService {
         String correlationId
     ) {
         String corrId = PaperTradingSupport.resolveCorrelationId(correlationId);
+        // Canonical lock order: Portfolio -> Session -> Order -> Outbox
+        PortfolioEntity portfolio = lockPortfolioAndSessionForOrder(orderUuid);
         PaperOrderEntity order = paperOrderRepository.findByExternalUuidForUpdate(orderUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
-        PortfolioEntity portfolio = order.getPaperTradingSession().getPortfolio();
         PaperTradingSupport.enforcePortfolioOwner(portfolio, actorUserId, "Only the owner may flag ambiguous orders.");
 
         if (!PaperTradingSupport.OPEN_ORDER_STATUSES.contains(order.getStatus())) {
             throw new BusinessRuleViolationException("ORDER_NOT_OPEN", "Terminal orders cannot become ambiguous/UNKNOWN.");
         }
         String recKey = "paper-unknown:" + order.getId();
-        if (outboxEventRepository.findByIdempotencyKey(recKey).isEmpty()) {
+        if (outboxEventRepository.findByIdempotencyKeyForUpdate(recKey).isEmpty()) {
             OutboxEventEntity rec = new OutboxEventEntity();
             rec.setAggregateType(RECOVERY_AGGREGATE);
             rec.setAggregateId(order.getId());
@@ -375,6 +473,31 @@ public class PaperOrderService {
             null, Map.of("status", saved.getStatus().name(), "unknownRecoveryPending", true),
             sourceIp, corrId
         );
+
+        notificationService.createNotification(new CreateNotificationCommand(
+            portfolio.getUser().getId(),
+            "PAPER_ORDER_UNKNOWN",
+            null,
+            "PAPER",
+            null,
+            null,
+            null,
+            Map.of(
+                "portfolioUuid", portfolio.getExternalUuid().toString(),
+                "sessionUuid", saved.getPaperTradingSession().getExternalUuid().toString(),
+                "paperOrderUuid", saved.getExternalUuid().toString(),
+                "symbol", saved.getInstrument().getSymbol(),
+                "status", saved.getStatus().name(),
+                "reason", PaperTradingSupport.truncate(request.reason().trim(), 200)
+            ),
+            "paper-order-unknown:" + saved.getExternalUuid(),
+            corrId,
+            null,
+            null,
+            saved.getPaperTradingSession().getExternalUuid(),
+            saved.getExternalUuid(),
+            null
+        ));
         return PaperTradingSupport.toOrderResponse(saved, true);
     }
 
@@ -430,6 +553,18 @@ public class PaperOrderService {
         }
     }
 
+    private PortfolioEntity lockPortfolioAndSessionForOrder(UUID orderUuid) {
+        Long portfolioId = paperOrderRepository.findPortfolioIdByExternalUuid(orderUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
+        Long sessionId = paperOrderRepository.findSessionIdByExternalUuid(orderUuid)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper order was not found."));
+        PortfolioEntity portfolio = portfolioRepository.findByIdForUpdate(portfolioId)
+            .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
+        sessionRepository.findByIdForUpdate(sessionId)
+            .orElseThrow(() -> new ResourceNotFoundException("Paper trading session was not found."));
+        return portfolio;
+    }
+
     void releaseReservationIfPresent(
         PortfolioEntity portfolio,
         String orderIdempKey,
@@ -440,9 +575,10 @@ public class PaperOrderService {
         String corrId
     ) {
         String key = "risk-res:" + portfolio.getId() + ":" + orderIdempKey;
-        var resOpt = outboxEventRepository.findByIdempotencyKey(key);
+        var resOpt = outboxEventRepository.findByIdempotencyKeyForUpdate(key);
         if (resOpt.isPresent() && resOpt.get().getPublishStatus() == OutboxPublishStatus.PENDING) {
-            portfolioRiskManager.releaseReservation(
+            portfolioRiskManager.releaseReservationForLockedPortfolio(
+                portfolio,
                 new ReleaseRiskReservationRequest(portfolio.getExternalUuid().toString(), orderIdempKey, reason),
                 actorUserId, authorities, sourceIp, corrId
             );

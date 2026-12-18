@@ -2,13 +2,24 @@ package com.algoforge.repository;
 
 import com.algoforge.entity.NotificationDeliveryAttemptEntity;
 import com.algoforge.enums.NotificationDeliveryStatus;
+import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface NotificationDeliveryAttemptRepository
     extends JpaRepository<NotificationDeliveryAttemptEntity, Long> {
+
+    Optional<NotificationDeliveryAttemptEntity> findTopByNotification_IdOrderByAttemptNumberDescIdDesc(
+        Long notificationId
+    );
+
+    boolean existsByNotification_IdAndDeliveryStatusIn(
+        Long notificationId,
+        Collection<NotificationDeliveryStatus> statuses
+    );
 
     List<NotificationDeliveryAttemptEntity> findByNotification_IdAndDeliveryStatus(
         Long notificationId,

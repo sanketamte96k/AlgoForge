@@ -2,11 +2,14 @@ package com.algoforge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.algoforge.enums.LiveOrderStatus;
 import com.algoforge.enums.LivePositionStatus;
 import com.algoforge.enums.PositionStatus;
+import com.algoforge.repository.NotificationPreferenceRepository;
+import com.algoforge.repository.NotificationRepository;
 import com.algoforge.repository.OrderRepository;
 import com.algoforge.repository.OutboxEventRepository;
 import com.algoforge.repository.PaperOrderRepository;
@@ -25,12 +28,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Verifies against algoforge_dev (with Hibernate ddl-auto=validate and zero test writes)
- * that all Phase 16.4.1.1 pessimistic locking queries, duplicate-reversal checks, and the
- * native MySQL 8.0 FOR UPDATE SKIP LOCKED outbox claim query compile and execute cleanly.
+ * Verifies against an isolated disposable V1-V13 MySQL instance (with Hibernate ddl-auto=validate)
+ * that all Phase 16.4.1.1+ pessimistic locking queries, duplicate-reversal checks, and
+ * native MySQL 8.0 FOR UPDATE SKIP LOCKED outbox claim queries compile and execute cleanly.
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -41,6 +46,11 @@ import org.springframework.transaction.annotation.Transactional;
     }
 )
 class ConcurrencyLockingReadOnlyTest {
+
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
     @Autowired private DataSource dataSource;
     @Autowired private Environment environment;
@@ -54,12 +64,15 @@ class ConcurrencyLockingReadOnlyTest {
     @Autowired private PaperOrderRepository paperOrderRepository;
     @Autowired private PaperPositionRepository paperPositionRepository;
     @Autowired private OutboxEventRepository outboxEventRepository;
+    @Autowired private NotificationRepository notificationRepository;
+    @Autowired private NotificationPreferenceRepository notificationPreferenceRepository;
 
     @Test
     void validatesTargetSchemaAndLockingRepositoriesAgainstAlgoforgeDev() throws Exception {
         assertEquals("validate", environment.getProperty("spring.jpa.hibernate.ddl-auto"));
         try (Connection connection = dataSource.getConnection()) {
-            assertEquals("algoforge_dev", connection.getCatalog());
+            assertNotEquals("algoforge_dev", connection.getCatalog());
+            assertEquals(DisposableSchemaValidationMySqlSupport.DISPOSABLE_DB, connection.getCatalog());
         }
     }
 
@@ -125,5 +138,10 @@ class ConcurrencyLockingReadOnlyTest {
         assertTrue(outboxEventRepository.findByIdForUpdate(-1L).isEmpty());
         assertTrue(outboxEventRepository.findByIdempotencyKeyForUpdate("missing-outbox-key").isEmpty());
         assertTrue(outboxEventRepository.claimPendingBatchForUpdateSkipLocked(10).isEmpty());
+        assertTrue(outboxEventRepository.claimPendingBatchByAggregateTypeForUpdateSkipLocked("NOTIFICATION_DISPATCH", 10).isEmpty());
+
+        assertTrue(notificationRepository.findByExternalUuidForUpdate(UUID.randomUUID()).isEmpty());
+        assertTrue(notificationRepository.findByExternalUuidAndUserIdForUpdate(UUID.randomUUID(), -1L).isEmpty());
+        assertTrue(notificationPreferenceRepository.findByUserIdAndEventSourceForUpdate(-1L, "RISK").isEmpty());
     }
 }

@@ -51,5 +51,13 @@ public interface PortfolioRepository extends JpaRepository<PortfolioEntity, Long
 
     Page<PortfolioEntity> findByAccountScopeOrderByUpdatedAtUtcDescIdDesc(AccountScope accountScope, Pageable pageable);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PortfolioEntity p WHERE p.accountScope = :scope ORDER BY p.id ASC")
+    List<PortfolioEntity> findByAccountScopeOrderByIdAscForUpdate(@Param("scope") AccountScope scope);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PortfolioEntity p ORDER BY p.id ASC")
+    List<PortfolioEntity> findAllOrderByIdAscForUpdate();
+
     List<PortfolioEntity> findByExchangeAccount_Id(Long exchangeAccountId);
 }

@@ -71,6 +71,48 @@ public class ValidationResultEntity {
     @Column(name = "eligible_for_manual_live_review", nullable = false)
     private Boolean eligibleForManualLiveReview = Boolean.FALSE;
 
+    @Column(name = "bt_profit_factor", precision = 10, scale = 4)
+    private BigDecimal btProfitFactor;
+
+    @Column(name = "bt_max_drawdown_pct", precision = 10, scale = 4)
+    private BigDecimal btMaxDrawdownPct;
+
+    @Column(name = "bt_expectancy", precision = 24, scale = 8)
+    private BigDecimal btExpectancy;
+
+    @Column(name = "bt_total_trades")
+    private Integer btTotalTrades;
+
+    @Column(name = "oos_profit_factor", precision = 10, scale = 4)
+    private BigDecimal oosProfitFactor;
+
+    @Column(name = "oos_max_drawdown_pct", precision = 10, scale = 4)
+    private BigDecimal oosMaxDrawdownPct;
+
+    @Column(name = "oos_expectancy", precision = 24, scale = 8)
+    private BigDecimal oosExpectancy;
+
+    @Column(name = "oos_total_trades")
+    private Integer oosTotalTrades;
+
+    @Column(name = "wf_stability_score", precision = 10, scale = 4)
+    private BigDecimal wfStabilityScore;
+
+    @Column(name = "wf_passed_folds")
+    private Integer wfPassedFolds;
+
+    @Column(name = "wf_total_folds")
+    private Integer wfTotalFolds;
+
+    @Column(name = "paper_expectancy", precision = 24, scale = 8)
+    private BigDecimal paperExpectancy;
+
+    @Column(name = "paper_reconciled", nullable = false)
+    private Boolean paperReconciled = Boolean.FALSE;
+
+    @Column(name = "paper_critical_risk_violations", nullable = false)
+    private Integer paperCriticalRiskViolations = 0;
+
     @Column(name = "created_at_utc", nullable = false, updatable = false)
     private Instant createdAtUtc;
 
@@ -226,6 +268,118 @@ public class ValidationResultEntity {
 
     public Instant getUpdatedAtUtc() {
         return updatedAtUtc;
+    }
+
+    public BigDecimal getBtProfitFactor() {
+        return btProfitFactor;
+    }
+
+    public void setBtProfitFactor(BigDecimal btProfitFactor) {
+        this.btProfitFactor = btProfitFactor;
+    }
+
+    public BigDecimal getBtMaxDrawdownPct() {
+        return btMaxDrawdownPct;
+    }
+
+    public void setBtMaxDrawdownPct(BigDecimal btMaxDrawdownPct) {
+        this.btMaxDrawdownPct = btMaxDrawdownPct;
+    }
+
+    public BigDecimal getBtExpectancy() {
+        return btExpectancy;
+    }
+
+    public void setBtExpectancy(BigDecimal btExpectancy) {
+        this.btExpectancy = btExpectancy;
+    }
+
+    public Integer getBtTotalTrades() {
+        return btTotalTrades;
+    }
+
+    public void setBtTotalTrades(Integer btTotalTrades) {
+        this.btTotalTrades = btTotalTrades;
+    }
+
+    public BigDecimal getOosProfitFactor() {
+        return oosProfitFactor;
+    }
+
+    public void setOosProfitFactor(BigDecimal oosProfitFactor) {
+        this.oosProfitFactor = oosProfitFactor;
+    }
+
+    public BigDecimal getOosMaxDrawdownPct() {
+        return oosMaxDrawdownPct;
+    }
+
+    public void setOosMaxDrawdownPct(BigDecimal oosMaxDrawdownPct) {
+        this.oosMaxDrawdownPct = oosMaxDrawdownPct;
+    }
+
+    public BigDecimal getOosExpectancy() {
+        return oosExpectancy;
+    }
+
+    public void setOosExpectancy(BigDecimal oosExpectancy) {
+        this.oosExpectancy = oosExpectancy;
+    }
+
+    public Integer getOosTotalTrades() {
+        return oosTotalTrades;
+    }
+
+    public void setOosTotalTrades(Integer oosTotalTrades) {
+        this.oosTotalTrades = oosTotalTrades;
+    }
+
+    public BigDecimal getWfStabilityScore() {
+        return wfStabilityScore;
+    }
+
+    public void setWfStabilityScore(BigDecimal wfStabilityScore) {
+        this.wfStabilityScore = wfStabilityScore;
+    }
+
+    public Integer getWfPassedFolds() {
+        return wfPassedFolds;
+    }
+
+    public void setWfPassedFolds(Integer wfPassedFolds) {
+        this.wfPassedFolds = wfPassedFolds;
+    }
+
+    public Integer getWfTotalFolds() {
+        return wfTotalFolds;
+    }
+
+    public void setWfTotalFolds(Integer wfTotalFolds) {
+        this.wfTotalFolds = wfTotalFolds;
+    }
+
+    public BigDecimal getPaperExpectancy() {
+        return paperExpectancy;
+    }
+
+    public void setPaperExpectancy(BigDecimal paperExpectancy) {
+        this.paperExpectancy = paperExpectancy;
+    }
+
+    public Boolean getPaperReconciled() {
+        return paperReconciled;
+    }
+
+    public void setPaperReconciled(Boolean paperReconciled) {
+        this.paperReconciled = paperReconciled;
+    }
+
+    public Integer getPaperCriticalRiskViolations() {
+        return paperCriticalRiskViolations;
+    }
+
+    public void setPaperCriticalRiskViolations(Integer paperCriticalRiskViolations) {
+        this.paperCriticalRiskViolations = paperCriticalRiskViolations;
     }
 
     @Override

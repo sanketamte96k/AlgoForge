@@ -23,6 +23,7 @@ import com.algoforge.enums.AccountScope;
 import com.algoforge.enums.AuditActorType;
 import com.algoforge.enums.EmergencyStopScope;
 import com.algoforge.enums.EmergencyStopTriggerSource;
+import com.algoforge.enums.NotificationCategory;
 import com.algoforge.enums.OutboxPublishStatus;
 import com.algoforge.enums.RiskEventCategory;
 import com.algoforge.enums.RiskEventSeverity;
@@ -46,6 +47,8 @@ import com.algoforge.repository.StrategyRiskLimitRepository;
 import com.algoforge.repository.StrategyVersionRepository;
 import com.algoforge.service.audit.SecurityAuditService;
 import com.algoforge.service.identity.RbacConstants;
+import com.algoforge.service.notification.NotificationService;
+import com.algoforge.service.notification.dto.NotificationDtos.CreateNotificationCommand;
 import com.algoforge.service.risk.EmergencyExecutionControlPort.EmergencyControlDispatchResult;
 import com.algoforge.service.risk.PortfolioRiskMetricsCalculator.PortfolioRiskSnapshot;
 import com.algoforge.service.risk.dto.RiskDtos.PortfolioRiskStateSummaryResponse;
@@ -64,6 +67,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -108,6 +112,7 @@ public class PortfolioRiskManager {
     private final PortfolioRiskMetricsCalculator metricsCalculator;
     private final EmergencyExecutionControlPort emergencyControlPort;
     private final SecurityAuditService securityAuditService;
+    private final NotificationService notificationService;
     private final ObjectMapper objectMapper;
     private final Clock utcClock;
 
@@ -129,6 +134,7 @@ public class PortfolioRiskManager {
         PortfolioRiskMetricsCalculator metricsCalculator,
         EmergencyExecutionControlPort emergencyControlPort,
         SecurityAuditService securityAuditService,
+        NotificationService notificationService,
         ObjectMapper objectMapper,
         Clock utcClock
     ) {
@@ -149,6 +155,7 @@ public class PortfolioRiskManager {
         this.metricsCalculator = metricsCalculator;
         this.emergencyControlPort = emergencyControlPort;
         this.securityAuditService = securityAuditService;
+        this.notificationService = notificationService;
         this.objectMapper = objectMapper;
         this.utcClock = utcClock;
     }
@@ -232,8 +239,17 @@ public class PortfolioRiskManager {
             portfolio, portfolio.getReportingCurrency(), nowUtc
         );
 
-        // Pre-validate contract spec without inventing multipliers or tick sizes
-        ExchangeContractSpecEntity resolvedSpec = resolveContractSpec(request, instrument, portfolio);
+        // Pre-validate contract spec metadata & order precision strictly without inventing multipliers or tick sizes
+        ExchangeContractSpecEntity resolvedSpec = resolveContractSpec(request, instrument, portfolio, nowUtc);
+        if (resolvedSpec != null) {
+            ContractSpecificationValidator.validateOrderPrecision(
+                resolvedSpec,
+                request.entryPrice(),
+                request.stopLossPrice(),
+                request.quantity(),
+                false
+            );
+        }
         boolean hasVerifiedSpec = resolvedSpec != null && Boolean.TRUE.equals(resolvedSpec.getSpecVerified());
         boolean allowEstimatedPaper = portfolio.getAccountScope() == AccountScope.PAPER
             && Boolean.TRUE.equals(request.allowUnverifiedPaperEstimate())
@@ -319,6 +335,30 @@ public class PortfolioRiskManager {
                 sourceIp, corrId
             );
 
+            notificationService.createNotification(new CreateNotificationCommand(
+                portfolio.getUser().getId(),
+                "RISK_KILL_SWITCH",
+                NotificationCategory.CRITICAL,
+                "RISK",
+                null,
+                null,
+                null,
+                Map.of(
+                    "portfolioUuid", portfolio.getExternalUuid().toString(),
+                    "emergencyStopUuid", stop.getExternalUuid().toString(),
+                    "triggerSource", EmergencyStopTriggerSource.EMERGENCY_LOSS_AUTO.name(),
+                    "dailyLossPct", snapshot.dailyLossPct().toPlainString(),
+                    "thresholdPct", config.getEmergencyLossLimitPct().toPlainString()
+                ),
+                "risk-kill-switch:" + stop.getExternalUuid(),
+                corrId,
+                strategyVersion.getExternalUuid(),
+                null,
+                null,
+                null,
+                emgEvent.getExternalUuid()
+            ));
+
             return buildRejectedDecision(
                 reasonCodes, "Emergency loss threshold breached; emergency lock activated.",
                 portfolio, strategyVersion, instrument, config, discrepancies,
@@ -379,6 +419,30 @@ public class PortfolioRiskManager {
                 ),
                 sourceIp, corrId
             );
+
+            notificationService.createNotification(new CreateNotificationCommand(
+                portfolio.getUser().getId(),
+                "RISK_LIMIT_BREACH",
+                NotificationCategory.WARNING,
+                "RISK",
+                null,
+                null,
+                null,
+                Map.of(
+                    "portfolioUuid", portfolio.getExternalUuid().toString(),
+                    "emergencyStopUuid", dailyStop.getExternalUuid().toString(),
+                    "ruleCode", "DAILY_LOSS_LIMIT_BREACHED",
+                    "dailyLossPct", snapshot.dailyLossPct().toPlainString(),
+                    "limitPct", config.getDailyLossLimitPct().toPlainString()
+                ),
+                "risk-daily-loss:" + dailyEvent.getExternalUuid(),
+                corrId,
+                strategyVersion.getExternalUuid(),
+                null,
+                null,
+                null,
+                dailyEvent.getExternalUuid()
+            ));
 
             return buildRejectedDecision(
                 reasonCodes, "Daily loss entry-stop active; existing positions preserved.",
@@ -671,7 +735,7 @@ public class PortfolioRiskManager {
         }
 
         if (!reasonCodes.isEmpty()) {
-            persistRiskEvent(
+            RiskEventEntity rejectedEvent = persistRiskEvent(
                 portfolio, config, strategyVersion, primaryCategory, primarySeverity,
                 "ENTRY_REJECTED", corrId,
                 "Pre-trade risk rejected: " + String.join(", ", reasonCodes),
@@ -693,6 +757,34 @@ public class PortfolioRiskManager {
                 ),
                 sourceIp, corrId
             );
+            if (hasPortfolioRiskLimitBreach(reasonCodes)) {
+                NotificationCategory limitCategory = primarySeverity == RiskEventSeverity.CRITICAL
+                    ? NotificationCategory.CRITICAL
+                    : NotificationCategory.WARNING;
+                notificationService.createNotification(new CreateNotificationCommand(
+                    portfolio.getUser().getId(),
+                    "RISK_LIMIT_BREACH",
+                    limitCategory,
+                    "RISK",
+                    null,
+                    null,
+                    null,
+                    Map.of(
+                        "portfolioUuid", portfolio.getExternalUuid().toString(),
+                        "strategyVersionUuid", strategyVersion.getExternalUuid().toString(),
+                        "riskEventUuid", rejectedEvent.getExternalUuid().toString(),
+                        "instrument", instrument.getSymbol(),
+                        "reasons", reasonCodes
+                    ),
+                    "risk-limit-breach:" + rejectedEvent.getExternalUuid(),
+                    corrId,
+                    strategyVersion.getExternalUuid(),
+                    null,
+                    null,
+                    null,
+                    rejectedEvent.getExternalUuid()
+                ));
+            }
             return buildRejectedDecision(
                 reasonCodes, "Entry rejected by central portfolio risk manager.",
                 portfolio, strategyVersion, instrument, config, discrepancies,
@@ -789,11 +881,42 @@ public class PortfolioRiskManager {
         String sourceIp,
         String correlationId
     ) {
-        Instant nowUtc = utcClock.instant();
-        String corrId = RiskCalculationSupport.resolveCorrelationId(correlationId);
         UUID portfolioUuid = MappingSupport.parseUuid(request.portfolioUuid(), "portfolioUuid");
         PortfolioEntity portfolio = portfolioRepository.findByExternalUuidForUpdate(portfolioUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Portfolio was not found."));
+        return releaseReservationWithLockedPortfolio(portfolio, request, actorUserId, authorities, sourceIp, correlationId);
+    }
+
+    /**
+     * Releases an explicit risk reservation when the caller already holds {@code PRIMARY(id)} lock on
+     * {@code lockedPortfolio}, avoiding secondary-index {@code external_uuid FOR UPDATE} lock inversion.
+     */
+    @Transactional
+    @PreAuthorize("hasAnyAuthority('PAPER_TRADE_EXECUTE','LIVE_EXECUTION_CONTROL')")
+    public RiskReservationReleaseResponse releaseReservationForLockedPortfolio(
+        PortfolioEntity lockedPortfolio,
+        ReleaseRiskReservationRequest request,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId
+    ) {
+        return releaseReservationWithLockedPortfolio(
+            Objects.requireNonNull(lockedPortfolio, "lockedPortfolio must not be null."),
+            request, actorUserId, authorities, sourceIp, correlationId
+        );
+    }
+
+    private RiskReservationReleaseResponse releaseReservationWithLockedPortfolio(
+        PortfolioEntity portfolio,
+        ReleaseRiskReservationRequest request,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId
+    ) {
+        Instant nowUtc = utcClock.instant();
+        String corrId = RiskCalculationSupport.resolveCorrelationId(correlationId);
         RiskCalculationSupport.enforceOwner(
             portfolio, actorUserId, "Only the portfolio owner may release risk reservations."
         );
@@ -846,8 +969,81 @@ public class PortfolioRiskManager {
         );
     }
 
+    /**
+     * Idempotently releases an active PENDING PAPER risk reservation during controlled paper
+     * emergency close or risk halt. Permits both the portfolio owner with PAPER_TRADE_EXECUTE
+     * and an authorized RISK_OFFICER / ADMIN with KILL_SWITCH_TRIGGER. Strictly rejects LIVE scope
+     * and never throws if already released or absent.
+     */
+    @Transactional
+    @PreAuthorize("hasAnyAuthority('KILL_SWITCH_TRIGGER','PAPER_TRADE_EXECUTE')")
+    public boolean releasePaperReservationIfActive(
+        PortfolioEntity portfolio,
+        String orderIdempotencyKey,
+        String reason,
+        Long actorUserId,
+        Collection<? extends GrantedAuthority> authorities,
+        String sourceIp,
+        String correlationId
+    ) {
+        if (portfolio == null || orderIdempotencyKey == null || orderIdempotencyKey.isBlank()) {
+            return false;
+        }
+        if (portfolio.getAccountScope() != AccountScope.PAPER) {
+            throw new BusinessRuleViolationException(
+                "PAPER_SCOPE_REQUIRED",
+                "Controlled paper reservation release cannot target LIVE portfolios."
+            );
+        }
+        Set<String> perms = extractPermissions(authorities);
+        boolean isOwnerWithExec = actorUserId != null
+            && portfolio.getUser().getId().equals(actorUserId)
+            && perms.contains(RbacConstants.PERM_PAPER_TRADE_EXECUTE);
+        boolean isKillSwitchOfficer = perms.contains(RbacConstants.PERM_KILL_SWITCH_TRIGGER);
+        if (!isOwnerWithExec && !isKillSwitchOfficer) {
+            throw new AccessDeniedException(
+                "Releasing PAPER risk reservation requires portfolio ownership (PAPER_TRADE_EXECUTE) or KILL_SWITCH_TRIGGER."
+            );
+        }
+
+        String cleanOrderKey = orderIdempotencyKey.trim();
+        String reservationKey = "risk-res:" + portfolio.getId() + ":" + cleanOrderKey;
+        OutboxEventEntity outbox = outboxEventRepository.findByIdempotencyKeyForUpdate(reservationKey).orElse(null);
+        if (outbox == null || outbox.getPublishStatus() != OutboxPublishStatus.PENDING) {
+            return false;
+        }
+        if (!PortfolioRiskMetricsCalculator.AGGREGATE_RISK_RESERVATION.equals(outbox.getAggregateType())
+            || !portfolio.getId().equals(outbox.getAggregateId())) {
+            throw new BusinessRuleViolationException(
+                "INVALID_RESERVATION_TARGET",
+                "Reservation does not belong to target portfolio."
+            );
+        }
+
+        Instant nowUtc = utcClock.instant();
+        String corrId = RiskCalculationSupport.resolveCorrelationId(correlationId);
+        String cleanReason = reason != null && !reason.isBlank()
+            ? RiskCalculationSupport.truncate(reason.trim(), 255)
+            : "Controlled paper emergency close";
+
+        outbox.setPublishStatus(OutboxPublishStatus.PUBLISHED);
+        outbox.setPublishedAtUtc(nowUtc);
+        outboxEventRepository.saveAndFlush(outbox);
+
+        securityAuditService.recordSecurityAndAudit(
+            portfolio.getUser(), AuditActorType.RISK_ENGINE, null,
+            "RISK_RESERVATION_RELEASED", SecurityEventSeverity.INFO, SecurityEventOutcome.SUCCESS,
+            "RISK_RESERVATION", reservationKey,
+            "Idempotently released PAPER risk reservation: " + cleanReason,
+            Map.of("status", "PENDING"),
+            Map.of("status", "PUBLISHED", "reason", cleanReason),
+            sourceIp, corrId
+        );
+        return true;
+    }
+
     /** Authoritative gate for future execution engines so central risk checks cannot be bypassed. */
-    @Transactional(readOnly = true)
+    @Transactional
     public void assertDecisionPermitsEntry(
         PortfolioEntity portfolio,
         StrategyVersionEntity strategyVersion,
@@ -858,7 +1054,7 @@ public class PortfolioRiskManager {
             throw new BusinessRuleViolationException("RISK_GATE_BYPASS_FORBIDDEN", "Execution requires an approved risk decision.");
         }
         String key = "risk-res:" + portfolio.getId() + ":" + idempotencyKey.trim();
-        OutboxEventEntity outbox = outboxEventRepository.findByIdempotencyKey(key)
+        OutboxEventEntity outbox = outboxEventRepository.findByIdempotencyKeyForUpdate(key)
             .orElseThrow(() -> new BusinessRuleViolationException(
                 "RISK_RESERVATION_REQUIRED",
                 "No central risk reservation found for execution request."
@@ -1022,7 +1218,8 @@ public class PortfolioRiskManager {
     private ExchangeContractSpecEntity resolveContractSpec(
         RiskEntryEvaluationRequest request,
         InstrumentEntity instrument,
-        PortfolioEntity portfolio
+        PortfolioEntity portfolio,
+        Instant nowUtc
     ) {
         if (request.contractSpecUuid() == null || request.contractSpecUuid().isBlank()) {
             return null;
@@ -1030,25 +1227,12 @@ public class PortfolioRiskManager {
         UUID specUuid = MappingSupport.parseUuid(request.contractSpecUuid(), "contractSpecUuid");
         ExchangeContractSpecEntity spec = contractSpecRepository.findByExternalUuid(specUuid)
             .orElseThrow(() -> new ResourceNotFoundException("Exchange contract spec was not found."));
-        if (!spec.getInstrument().getId().equals(instrument.getId())) {
-            throw new BusinessRuleViolationException(
-                "CONTRACT_SPEC_INSTRUMENT_MISMATCH",
-                "Contract spec does not match requested instrument."
-            );
-        }
-        if (spec.getEffectiveToUtc() != null) {
-            throw new BusinessRuleViolationException(
-                "CONTRACT_SPEC_EXPIRED",
-                "Contract spec is expired and cannot be used for active risk evaluation."
-            );
-        }
-        if (!portfolio.getReportingCurrency().equalsIgnoreCase(spec.getSettlementCurrency())) {
-            throw new BusinessRuleViolationException(
-                "SETTLEMENT_CURRENCY_MISMATCH",
-                "Contract spec settlement currency " + spec.getSettlementCurrency()
-                    + " does not match portfolio currency " + portfolio.getReportingCurrency() + "."
-            );
-        }
+        ContractSpecificationValidator.validateAuthoritativeMetadata(
+            spec,
+            instrument,
+            portfolio.getReportingCurrency(),
+            nowUtc
+        );
         return spec;
     }
 
@@ -1240,6 +1424,23 @@ public class PortfolioRiskManager {
             return Set.of();
         }
         return authorities.stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
+    }
+
+    private static boolean hasPortfolioRiskLimitBreach(List<String> reasonCodes) {
+        if (reasonCodes == null || reasonCodes.isEmpty()) {
+            return false;
+        }
+        for (String code : reasonCodes) {
+            if (code.endsWith("_EXCEEDED")
+                || code.endsWith("_BREACHED")
+                || code.endsWith("_LOCK_ACTIVE")
+                || code.endsWith("_BLOCK_ACTIVE")
+                || code.endsWith("_COOLDOWN_ACTIVE")
+                || "NON_POSITIVE_PORTFOLIO_EQUITY".equals(code)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private record StopState(boolean dailyBlockActive, boolean emergencyLockActive) {

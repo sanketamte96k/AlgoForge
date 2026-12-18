@@ -339,7 +339,12 @@ public class RiskController {
         String corrId = httpRequest.getHeader("X-Correlation-Id");
         return ResponseEntity.ok(ApiResponse.ok(
             emergencyStopService.resetEmergencyStop(
-                uuid, request, principal.userId(), resolveClientIp(httpRequest), corrId
+                uuid,
+                request,
+                principal.userId(),
+                hasAuditRead(principal),
+                resolveClientIp(httpRequest),
+                corrId
             ),
             corrId
         ));

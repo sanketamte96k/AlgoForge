@@ -54,6 +54,9 @@ public final class RbacConstants {
     public static final String PERM_NOTIFICATION_MANAGE = "NOTIFICATION_MANAGE";
     public static final String PERM_AUDIT_READ = "AUDIT_READ";
     public static final String PERM_SYSTEM_MONITOR_READ = "SYSTEM_MONITOR_READ";
+    public static final String PERM_MARKET_DATA_READ = "MARKET_DATA_READ";
+    public static final String PERM_MARKET_DATA_MANAGE = "MARKET_DATA_MANAGE";
+    public static final String PERM_STRATEGY_VALIDATION_REVIEW = "STRATEGY_VALIDATION_REVIEW";
 
     public static final Set<String> APPROVED_PERMISSIONS = Set.of(
         PERM_PROFILE_READ,
@@ -81,7 +84,10 @@ public final class RbacConstants {
         PERM_NOTIFICATION_READ,
         PERM_NOTIFICATION_MANAGE,
         PERM_AUDIT_READ,
-        PERM_SYSTEM_MONITOR_READ
+        PERM_SYSTEM_MONITOR_READ,
+        PERM_MARKET_DATA_READ,
+        PERM_MARKET_DATA_MANAGE,
+        PERM_STRATEGY_VALIDATION_REVIEW
     );
 
     private RbacConstants() {

@@ -42,10 +42,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * Runs live read-only Hibernate schema validation (ddl-auto=validate) for all 12 V6
- * Portfolio Accounts & Risk Configuration entities alongside V1-V5 against algoforge_dev.
+ * Runs read-only Hibernate schema validation (ddl-auto=validate) for all 12 V6
+ * Portfolio Accounts &amp; Risk Configuration entities against an isolated disposable MySQL instance (V1-V13).
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -56,6 +58,11 @@ import org.springframework.core.env.Environment;
     }
 )
 class PortfolioAccountsAndRiskConfigSchemaValidationTest {
+
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private Environment environment;

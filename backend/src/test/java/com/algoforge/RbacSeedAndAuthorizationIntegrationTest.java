@@ -1,17 +1,56 @@
 package com.algoforge;
 
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.hasItems;
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.AfterAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 import com.algoforge.common.persistence.UuidV7Generator;
 import com.algoforge.entity.AuditLogEntity;
@@ -34,59 +73,21 @@ import com.algoforge.repository.UserSessionRepository;
 import com.algoforge.service.identity.RbacConstants;
 import com.algoforge.service.identity.RbacService;
 import com.algoforge.service.identity.RbacService.RoleAndPermissionSnapshot;
+
 import jakarta.servlet.Filter;
-import java.io.IOException;
-import java.net.ServerSocket;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.SecureRandom;
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Base64;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.TimeZone;
-import java.util.UUID;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.http.MediaType;
-import org.springframework.jdbc.datasource.init.ScriptUtils;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.test.annotation.DirtiesContext;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Isolated MySQL 8.0.46 verification of Phase 16.4.2.3 RBAC seed catalogue (V12),
- * repeatable non-destructive migration, least-privilege role/permission separation,
- * fail-closed endpoint and method authorization, self-escalation rejection, immediate
- * session/refresh revocation on role mutations, and sanitized security/audit logging.
+ * Isolated MySQL 8.0.46 verification of Phase 16.4.2.3 RBAC seed catalogue
+ * (V12), repeatable non-destructive migration, least-privilege role/permission
+ * separation, fail-closed endpoint and method authorization, self-escalation
+ * rejection, immediate session/refresh revocation on role mutations, and
+ * sanitized security/audit logging.
  */
 @SpringBootTest(
-    classes = AlgoForgeApplication.class,
-    webEnvironment = SpringBootTest.WebEnvironment.MOCK
+        classes = AlgoForgeApplication.class,
+        webEnvironment = SpringBootTest.WebEnvironment.MOCK
 )
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class RbacSeedAndAuthorizationIntegrationTest {
@@ -94,25 +95,29 @@ class RbacSeedAndAuthorizationIntegrationTest {
     private static final String DISPOSABLE_DB = "algoforge_disposable_test";
 
     private static final Set<String> EXPECTED_VIEWER_PERMS = Set.of(
-        "PROFILE_READ", "STRATEGY_READ", "RESEARCH_READ", "PAPER_READ", "PORTFOLIO_READ", "NOTIFICATION_READ"
+            "PROFILE_READ", "STRATEGY_READ", "RESEARCH_READ", "PAPER_READ", "PORTFOLIO_READ", "NOTIFICATION_READ",
+            "MARKET_DATA_READ"
     );
     private static final Set<String> EXPECTED_OPERATOR_PERMS = Set.of(
-        "PROFILE_READ", "STRATEGY_READ", "STRATEGY_WRITE", "STRATEGY_DEPLOY_PAPER",
-        "RESEARCH_READ", "RESEARCH_EXECUTE", "PAPER_READ", "PAPER_TRADE_EXECUTE",
-        "PORTFOLIO_READ", "EXECUTION_READ", "ORDER_MANUAL_EXIT",
-        "RISK_READ", "RISK_EVENT_ACKNOWLEDGE", "KILL_SWITCH_TRIGGER",
-        "NOTIFICATION_READ", "NOTIFICATION_MANAGE"
+            "PROFILE_READ", "STRATEGY_READ", "STRATEGY_WRITE", "STRATEGY_DEPLOY_PAPER",
+            "RESEARCH_READ", "RESEARCH_EXECUTE", "PAPER_READ", "PAPER_TRADE_EXECUTE",
+            "PORTFOLIO_READ", "EXECUTION_READ", "ORDER_MANUAL_EXIT",
+            "RISK_READ", "RISK_EVENT_ACKNOWLEDGE", "KILL_SWITCH_TRIGGER",
+            "NOTIFICATION_READ", "NOTIFICATION_MANAGE",
+            "MARKET_DATA_READ", "MARKET_DATA_MANAGE"
     );
     private static final Set<String> EXPECTED_RISK_OFFICER_PERMS = Set.of(
-        "PROFILE_READ", "STRATEGY_READ", "RESEARCH_READ", "PORTFOLIO_READ", "EXECUTION_READ",
-        "RISK_READ", "RISK_EDIT", "RISK_EVENT_ACKNOWLEDGE", "KILL_SWITCH_TRIGGER", "KILL_SWITCH_RESET",
-        "NOTIFICATION_READ", "NOTIFICATION_MANAGE", "AUDIT_READ", "SYSTEM_MONITOR_READ"
+            "PROFILE_READ", "STRATEGY_READ", "RESEARCH_READ", "PORTFOLIO_READ", "EXECUTION_READ",
+            "RISK_READ", "RISK_EDIT", "RISK_EVENT_ACKNOWLEDGE", "KILL_SWITCH_TRIGGER", "KILL_SWITCH_RESET",
+            "NOTIFICATION_READ", "NOTIFICATION_MANAGE", "AUDIT_READ", "SYSTEM_MONITOR_READ",
+            "MARKET_DATA_READ", "STRATEGY_VALIDATION_REVIEW"
     );
     private static final Set<String> EXPECTED_ADMIN_PERMS = Set.of(
-        "PROFILE_READ", "USER_READ", "USER_MANAGE", "CREDENTIAL_MANAGE",
-        "STRATEGY_READ", "LIVE_APPROVE", "RESEARCH_READ", "PORTFOLIO_READ",
-        "EXECUTION_READ", "LEDGER_REVERSAL", "RISK_READ", "KILL_SWITCH_TRIGGER",
-        "NOTIFICATION_READ", "NOTIFICATION_MANAGE", "AUDIT_READ", "SYSTEM_MONITOR_READ"
+            "PROFILE_READ", "USER_READ", "USER_MANAGE", "CREDENTIAL_MANAGE",
+            "STRATEGY_READ", "LIVE_APPROVE", "RESEARCH_READ", "PORTFOLIO_READ",
+            "EXECUTION_READ", "LEDGER_REVERSAL", "RISK_READ", "KILL_SWITCH_TRIGGER",
+            "NOTIFICATION_READ", "NOTIFICATION_MANAGE", "AUDIT_READ", "SYSTEM_MONITOR_READ",
+            "MARKET_DATA_READ", "MARKET_DATA_MANAGE", "STRATEGY_VALIDATION_REVIEW"
     );
 
     private static Path tempRoot;
@@ -124,21 +129,36 @@ class RbacSeedAndAuthorizationIntegrationTest {
     private static String disposableMigratorPassword;
     private static String ephemeralJwtSecret;
 
-    @Autowired private WebApplicationContext webApplicationContext;
-    @Autowired @Qualifier("springSecurityFilterChain") private Filter springSecurityFilterChain;
-    @Autowired private ObjectMapper objectMapper;
-    @Autowired private PasswordEncoder passwordEncoder;
+    @Autowired
+    private WebApplicationContext webApplicationContext;
+    @Autowired
+    @Qualifier("springSecurityFilterChain")
+    private Filter springSecurityFilterChain;
+    @Autowired
+    private ObjectMapper objectMapper;
+    @Autowired
+    private PasswordEncoder passwordEncoder;
 
-    @Autowired private UserRepository userRepository;
-    @Autowired private RoleRepository roleRepository;
-    @Autowired private PermissionRepository permissionRepository;
-    @Autowired private UserRoleRepository userRoleRepository;
-    @Autowired private RolePermissionRepository rolePermissionRepository;
-    @Autowired private UserSessionRepository userSessionRepository;
-    @Autowired private RefreshTokenRepository refreshTokenRepository;
-    @Autowired private SecurityEventRepository securityEventRepository;
-    @Autowired private AuditLogRepository auditLogRepository;
-    @Autowired private RbacService rbacService;
+    @Autowired
+    private UserRepository userRepository;
+    @Autowired
+    private RoleRepository roleRepository;
+    @Autowired
+    private PermissionRepository permissionRepository;
+    @Autowired
+    private UserRoleRepository userRoleRepository;
+    @Autowired
+    private RolePermissionRepository rolePermissionRepository;
+    @Autowired
+    private UserSessionRepository userSessionRepository;
+    @Autowired
+    private RefreshTokenRepository refreshTokenRepository;
+    @Autowired
+    private SecurityEventRepository securityEventRepository;
+    @Autowired
+    private AuditLogRepository auditLogRepository;
+    @Autowired
+    private RbacService rbacService;
 
     private MockMvc mockMvc;
 
@@ -161,11 +181,11 @@ class RbacSeedAndAuthorizationIntegrationTest {
         ephemeralPort = allocateEphemeralPort();
 
         ProcessBuilder initPb = new ProcessBuilder(
-            mysqldExe.toString(),
-            "--no-defaults",
-            "--initialize-insecure",
-            "--basedir=" + mysqlBasedir,
-            "--datadir=" + dataDir
+                mysqldExe.toString(),
+                "--no-defaults",
+                "--initialize-insecure",
+                "--basedir=" + mysqlBasedir,
+                "--datadir=" + dataDir
         );
         initPb.redirectErrorStream(true);
         initPb.redirectOutput(logFile.toFile());
@@ -175,14 +195,14 @@ class RbacSeedAndAuthorizationIntegrationTest {
         }
 
         ProcessBuilder serverPb = new ProcessBuilder(
-            mysqldExe.toString(),
-            "--no-defaults",
-            "--basedir=" + mysqlBasedir,
-            "--datadir=" + dataDir,
-            "--port=" + ephemeralPort,
-            "--bind-address=127.0.0.1",
-            "--log-bin-trust-function-creators=1",
-            "--mysqlx=0"
+                mysqldExe.toString(),
+                "--no-defaults",
+                "--basedir=" + mysqlBasedir,
+                "--datadir=" + dataDir,
+                "--port=" + ephemeralPort,
+                "--bind-address=127.0.0.1",
+                "--log-bin-trust-function-creators=1",
+                "--mysqlx=0"
         );
         serverPb.redirectErrorStream(true);
         serverPb.redirectOutput(logFile.toFile());
@@ -206,7 +226,7 @@ class RbacSeedAndAuthorizationIntegrationTest {
     @DynamicPropertySource
     static void overrideProperties(DynamicPropertyRegistry registry) {
         String runtimeUrl = "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/" + DISPOSABLE_DB
-            + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
+                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
         registry.add("spring.datasource.url", () -> runtimeUrl);
         registry.add("spring.datasource.username", () -> "algoforge_app");
         registry.add("spring.datasource.password", () -> disposableRuntimePassword);
@@ -227,20 +247,18 @@ class RbacSeedAndAuthorizationIntegrationTest {
     @BeforeEach
     void setupMvc() {
         this.mockMvc = MockMvcBuilders.webAppContextSetup(webApplicationContext)
-            .addFilters(springSecurityFilterChain)
-            .build();
+                .addFilters(springSecurityFilterChain)
+                .build();
     }
 
     @Test
     void shouldSeedApprovedCatalogVerifyMatrixAndRemainIdempotentOnRepeatedV12Execution() throws Exception {
         // 1 & 2. Flyway V1-V12 applied by migrator; 4 system roles and 26 stable permissions exist.
         try (
-            Connection conn = DriverManager.getConnection(migratorUrl(), "algoforge_migrator", disposableMigratorPassword);
-            Statement stmt = conn.createStatement()
-        ) {
+                Connection conn = DriverManager.getConnection(migratorUrl(), "algoforge_migrator", disposableMigratorPassword); Statement stmt = conn.createStatement()) {
             try (var rs = stmt.executeQuery("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1")) {
                 assertTrue(rs.next());
-                assertEquals(12, rs.getInt(1));
+                assertEquals(19, rs.getInt(1));
             }
         }
 
@@ -259,7 +277,7 @@ class RbacSeedAndAuthorizationIntegrationTest {
         assertEquals(UUID.fromString("01938800-0000-7000-8000-000000000004"), roleByCode.get("ADMIN").getExternalUuid());
 
         List<PermissionEntity> permissions = permissionRepository.findAllByOrderByCategoryAscPermCodeAsc();
-        assertEquals(26, permissions.size());
+        assertEquals(29, permissions.size());
         Set<String> actualPermCodes = permissions.stream().map(PermissionEntity::getPermCode).collect(java.util.stream.Collectors.toSet());
         assertEquals(RbacConstants.APPROVED_PERMISSIONS, actualPermCodes);
 
@@ -273,11 +291,11 @@ class RbacSeedAndAuthorizationIntegrationTest {
         assertEquals(EXPECTED_OPERATOR_PERMS, operatorPerms);
         assertEquals(EXPECTED_RISK_OFFICER_PERMS, riskOfficerPerms);
         assertEquals(EXPECTED_ADMIN_PERMS, adminPerms);
-        assertEquals(52L, rolePermissionRepository.count());
+        assertEquals(60L, rolePermissionRepository.count());
 
         for (Set<String> rolePerms : List.of(viewerPerms, operatorPerms, riskOfficerPerms, adminPerms)) {
             assertFalse(rolePerms.contains(RbacConstants.PERM_LIVE_EXECUTION_CONTROL),
-                "LIVE_EXECUTION_CONTROL must never be granted by default to any system role");
+                    "LIVE_EXECUTION_CONTROL must never be granted by default to any system role");
         }
 
         // Separation of duties check:
@@ -309,8 +327,8 @@ class RbacSeedAndAuthorizationIntegrationTest {
         }
 
         assertEquals(5, roleRepository.count());
-        assertEquals(26, permissionRepository.count());
-        assertEquals(52, rolePermissionRepository.count());
+        assertEquals(29, permissionRepository.count());
+        assertEquals(60, rolePermissionRepository.count());
         assertEquals(customUuidBefore, roleRepository.findByRoleCode("CUSTOM_OBSERVER").orElseThrow().getExternalUuid());
         RoleEntity adminAfter = roleRepository.findByRoleCode("ADMIN").orElseThrow();
         assertEquals(adminIdBefore, adminAfter.getId());
@@ -349,24 +367,24 @@ class RbacSeedAndAuthorizationIntegrationTest {
 
         // 6. Unauthenticated requests rejected with 401
         mockMvc.perform(get("/api/v1/admin/rbac/roles"))
-            .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
 
         mockMvc.perform(get("/api/v1/auth/me"))
-            .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
 
         // 7 & 13. VIEWER allowed /me and /sessions, denied /admin/rbac/** and /admin/users/** (403)
         mockMvc.perform(get("/api/v1/auth/me")
                 .header("Authorization", "Bearer " + viewerJwt))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.roles[0]").value("VIEWER"))
-            .andExpect(jsonPath("$.data.permissions.length()").value(6));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.roles[0]").value("VIEWER"))
+                .andExpect(jsonPath("$.data.permissions.length()").value(7));
 
         mockMvc.perform(get("/api/v1/admin/rbac/roles")
                 .header("Authorization", "Bearer " + viewerJwt))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
 
         mockMvc.perform(post("/api/v1/admin/users/" + operatorUser.getExternalUuid() + "/roles")
                 .header("Authorization", "Bearer " + viewerJwt)
@@ -374,14 +392,14 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"roleCode":"ADMIN"}
                     """))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
 
         // 8. OPERATOR denied ADMIN catalog & user management, and does not hold ADMIN/RISK/LIVE_EXECUTION_CONTROL
         mockMvc.perform(get("/api/v1/admin/rbac/permissions")
                 .header("Authorization", "Bearer " + operatorJwt))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
 
         mockMvc.perform(post("/api/v1/admin/users/" + viewerUser.getExternalUuid() + "/roles")
                 .header("Authorization", "Bearer " + operatorJwt)
@@ -389,8 +407,8 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"roleCode":"OPERATOR"}
                     """))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
 
         RoleAndPermissionSnapshot opSnap = rbacService.loadRolesAndPermissions(operatorUser.getId());
         assertTrue(opSnap.permissions().containsAll(List.of("STRATEGY_WRITE", "PAPER_TRADE_EXECUTE", "ORDER_MANUAL_EXIT", "KILL_SWITCH_TRIGGER")));
@@ -406,8 +424,8 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"reason":"Unauthorized risk attempt"}
                     """))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
 
         RoleAndPermissionSnapshot riskSnap = rbacService.loadRolesAndPermissions(riskUser.getId());
         assertTrue(riskSnap.permissions().containsAll(List.of("RISK_EDIT", "KILL_SWITCH_TRIGGER", "KILL_SWITCH_RESET", "AUDIT_READ")));
@@ -419,20 +437,20 @@ class RbacSeedAndAuthorizationIntegrationTest {
         // 10. ADMIN accesses RBAC catalogue endpoints; V11 immutability trigger still blocks audit_logs tampering
         mockMvc.perform(get("/api/v1/admin/rbac/roles")
                 .header("Authorization", "Bearer " + adminJwt))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(4)));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(4)));
 
         mockMvc.perform(get("/api/v1/admin/rbac/permissions")
                 .header("Authorization", "Bearer " + adminJwt))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.length()").value(26));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(29));
 
         // Forged client role claim / tampered JWT rejected with 401
         String forgedPayloadJwt = forgeJwtPayloadRole(viewerJwt, "ADMIN");
         mockMvc.perform(get("/api/v1/admin/rbac/roles")
                 .header("Authorization", "Bearer " + forgedPayloadJwt))
-            .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
 
         // 12. Self role assignment & self role revocation are rejected with 403
         mockMvc.perform(post("/api/v1/admin/users/" + adminUser.getExternalUuid() + "/roles")
@@ -441,13 +459,13 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"roleCode":"OPERATOR"}
                     """))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("SELF_ROLE_ASSIGNMENT_FORBIDDEN"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SELF_ROLE_ASSIGNMENT_FORBIDDEN"));
 
         mockMvc.perform(delete("/api/v1/admin/users/" + adminUser.getExternalUuid() + "/roles/ADMIN")
                 .header("Authorization", "Bearer " + adminJwt))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value("SELF_ROLE_REVOCATION_FORBIDDEN"));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SELF_ROLE_REVOCATION_FORBIDDEN"));
 
         // 14. Role assignment invalidates viewer's existing JWT and refresh token immediately
         mockMvc.perform(post("/api/v1/admin/users/" + viewerUser.getExternalUuid() + "/roles")
@@ -457,20 +475,20 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"roleCode":"OPERATOR"}
                     """))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.roles", org.hamcrest.Matchers.hasItems("VIEWER", "OPERATOR")));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.roles", org.hamcrest.Matchers.hasItems("VIEWER", "OPERATOR")));
 
         mockMvc.perform(get("/api/v1/auth/me")
                 .header("Authorization", "Bearer " + viewerJwt))
-            .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
 
         mockMvc.perform(post("/api/v1/auth/refresh")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"refreshToken":"%s"}
                     """.formatted(viewerRefresh)))
-            .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized());
 
         // Re-login reflects newly assigned OPERATOR role
         JsonNode promotedTokens = loginAndExtractData("rbac_viewer", viewerPass);
@@ -479,31 +497,31 @@ class RbacSeedAndAuthorizationIntegrationTest {
 
         mockMvc.perform(get("/api/v1/auth/me")
                 .header("Authorization", "Bearer " + promotedJwt))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.roles", org.hamcrest.Matchers.hasItems("VIEWER", "OPERATOR")));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.roles", org.hamcrest.Matchers.hasItems("VIEWER", "OPERATOR")));
 
         // 14 (cont). Role revocation immediately invalidates promoted JWT & refresh token
         mockMvc.perform(delete("/api/v1/admin/users/" + viewerUser.getExternalUuid() + "/roles/OPERATOR")
                 .header("Authorization", "Bearer " + adminJwt)
                 .header("X-Correlation-Id", "corr-revoke-op"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.roles[0]").value("VIEWER"))
-            .andExpect(jsonPath("$.data.roles.length()").value(1));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.roles[0]").value("VIEWER"))
+                .andExpect(jsonPath("$.data.roles.length()").value(1));
 
         mockMvc.perform(get("/api/v1/auth/me")
                 .header("Authorization", "Bearer " + promotedJwt))
-            .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
 
         mockMvc.perform(post("/api/v1/auth/refresh")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"refreshToken":"%s"}
                     """.formatted(promotedRefresh)))
-            .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized());
 
         assertTrue(userSessionRepository.findByUser_IdAndRevokedAtUtcIsNullAndExpiresAtUtcAfter(
-            viewerUser.getId(), Instant.now()).isEmpty());
+                viewerUser.getId(), Instant.now()).isEmpty());
 
         // 11a. Locked account rejects active session/JWT immediately (401)
         JsonNode lockedUserTokens = loginAndExtractData("rbac_viewer", viewerPass);
@@ -514,13 +532,13 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"reason":"Temporary risk hold","lockUntilUtc":"2030-01-01T00:00:00Z"}
                     """))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.accountStatus").value("LOCKED"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accountStatus").value("LOCKED"));
 
         mockMvc.perform(get("/api/v1/auth/me")
                 .header("Authorization", "Bearer " + beforeLockJwt))
-            .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
 
         // 11b. Disabled account cannot receive new role assignments & active sessions stay revoked
         mockMvc.perform(post("/api/v1/admin/users/" + viewerUser.getExternalUuid() + "/disable")
@@ -529,8 +547,8 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"reason":"Account suspended"}
                     """))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.accountStatus").value("DISABLED"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accountStatus").value("DISABLED"));
 
         mockMvc.perform(post("/api/v1/admin/users/" + viewerUser.getExternalUuid() + "/roles")
                 .header("Authorization", "Bearer " + adminJwt)
@@ -538,17 +556,15 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"roleCode":"OPERATOR"}
                     """))
-            .andExpect(status().is(422))
-            .andExpect(jsonPath("$.code").value("DISABLED_ACCOUNT_ROLE_MUTATION_FORBIDDEN"));
+                .andExpect(status().is(422))
+                .andExpect(jsonPath("$.code").value("DISABLED_ACCOUNT_ROLE_MUTATION_FORBIDDEN"));
 
         // Verify V11 immutability trigger prevents audit tampering even via runtime connection
         try (
-            Connection appConn = DriverManager.getConnection(migratorUrl(), "algoforge_app", disposableRuntimePassword);
-            Statement stmt = appConn.createStatement()
-        ) {
+                Connection appConn = DriverManager.getConnection(migratorUrl(), "algoforge_app", disposableRuntimePassword); Statement stmt = appConn.createStatement()) {
             SQLException triggerEx = assertThrows(
-                SQLException.class,
-                () -> stmt.executeUpdate("UPDATE audit_logs SET action_summary = 'tampered' WHERE id > 0")
+                    SQLException.class,
+                    () -> stmt.executeUpdate("UPDATE audit_logs SET action_summary = 'tampered' WHERE id > 0")
             );
             assertEquals("45000", triggerEx.getSQLState());
         }
@@ -556,16 +572,16 @@ class RbacSeedAndAuthorizationIntegrationTest {
         // 15 & 16. Audit trail contains RBAC_ROLE_ASSIGNED, RBAC_ROLE_REVOKED, ACCESS_DENIED & PRIVILEGED_OPERATION_DENIED with zero secrets
         for (String eventType : List.of("RBAC_ROLE_ASSIGNED", "RBAC_ROLE_REVOKED", "ACCESS_DENIED", "PRIVILEGED_OPERATION_DENIED")) {
             assertFalse(
-                securityEventRepository.findBySecurityEventTypeOrderByOccurredAtUtcDescIdDesc(
-                    eventType, PageRequest.of(0, 20)
-                ).isEmpty(),
-                "Expected SecurityEvent for " + eventType
+                    securityEventRepository.findBySecurityEventTypeOrderByOccurredAtUtcDescIdDesc(
+                            eventType, PageRequest.of(0, 20)
+                    ).isEmpty(),
+                    "Expected SecurityEvent for " + eventType
             );
             assertFalse(
-                auditLogRepository.findByEventTypeOrderByOccurredAtUtcDescIdDesc(
-                    eventType, PageRequest.of(0, 20)
-                ).isEmpty(),
-                "Expected AuditLog for " + eventType
+                    auditLogRepository.findByEventTypeOrderByOccurredAtUtcDescIdDesc(
+                            eventType, PageRequest.of(0, 20)
+                    ).isEmpty(),
+                    "Expected AuditLog for " + eventType
             );
         }
 
@@ -573,7 +589,7 @@ class RbacSeedAndAuthorizationIntegrationTest {
         List<AuditLogEntity> auditLogs = auditLogRepository.findAll(PageRequest.of(0, 200)).getContent();
 
         List<String> sensitiveTokens = List.of(
-            adminPass, opPass, riskPass, viewerPass, adminJwt, operatorJwt, riskJwt, viewerJwt, viewerRefresh, promotedJwt, promotedRefresh, beforeLockJwt
+                adminPass, opPass, riskPass, viewerPass, adminJwt, operatorJwt, riskJwt, viewerJwt, viewerRefresh, promotedJwt, promotedRefresh, beforeLockJwt
         );
         for (AuditLogEntity al : auditLogs) {
             String combined = al.getActionSummary() + "|" + al.getBeforeStateJson() + "|" + al.getAfterStateJson();
@@ -622,12 +638,12 @@ class RbacSeedAndAuthorizationIntegrationTest {
                       "roles": ["ADMIN"]
                     }
                     """.formatted(email, username, password, username)))
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.data.roles[0]").value("VIEWER"))
-            .andExpect(jsonPath("$.data.roles.length()").value(1))
-            .andReturn();
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.roles[0]").value("VIEWER"))
+                .andExpect(jsonPath("$.data.roles.length()").value(1))
+                .andReturn();
         String extUuid = objectMapper.readTree(reg.getResponse().getContentAsString())
-            .path("data").path("externalUuid").asString();
+                .path("data").path("externalUuid").asString();
         return userRepository.findByExternalUuid(UUID.fromString(extUuid)).orElseThrow();
     }
 
@@ -637,22 +653,22 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 .content("""
                     {"identifier":"%s","password":"%s"}
                     """.formatted(identifier, password)))
-            .andExpect(status().isOk())
-            .andReturn();
+                .andExpect(status().isOk())
+                .andReturn();
         return objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
     }
 
     private static String forgeJwtPayloadRole(String validJwt, String forgedRole) {
         String[] parts = validJwt.split("\\.");
         String forgedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(
-            ("{\"sub\":\"forged\",\"roles\":[\"" + forgedRole + "\"]}").getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                ("{\"sub\":\"forged\",\"roles\":[\"" + forgedRole + "\"]}").getBytes(java.nio.charset.StandardCharsets.UTF_8)
         );
         return parts[0] + "." + forgedPayload + "." + parts[2];
     }
 
     private static String migratorUrl() {
         return "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/" + DISPOSABLE_DB
-            + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
+                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
     }
 
     private static void waitUntilReadyAndProvisionAccounts(int port, Path logFile) throws Exception {
@@ -664,13 +680,11 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 throw new IllegalStateException("Disposable mysqld exited prematurely: " + readLogTail(logFile));
             }
             try (
-                Connection conn = DriverManager.getConnection(adminUrl, "root", "");
-                Statement stmt = conn.createStatement()
-            ) {
+                    Connection conn = DriverManager.getConnection(adminUrl, "root", ""); Statement stmt = conn.createStatement()) {
                 stmt.execute("CREATE DATABASE IF NOT EXISTS " + DISPOSABLE_DB + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
                 stmt.execute("CREATE USER 'algoforge_migrator'@'127.0.0.1' IDENTIFIED BY '" + disposableMigratorPassword + "'");
                 stmt.execute(
-                    "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, "
+                        "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, "
                         + "CREATE VIEW, SHOW VIEW, TRIGGER ON " + DISPOSABLE_DB + ".* TO 'algoforge_migrator'@'127.0.0.1'"
                 );
                 stmt.execute("CREATE USER 'algoforge_app'@'127.0.0.1' IDENTIFIED BY '" + disposableRuntimePassword + "'");
@@ -717,29 +731,27 @@ class RbacSeedAndAuthorizationIntegrationTest {
         Process proc = mysqldProcess;
         if (proc != null && proc.isAlive()) {
             try (
-                Connection conn = DriverManager.getConnection(
-                    "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/?useSSL=false&allowPublicKeyRetrieval=true",
-                    "root",
-                    ""
-                );
-                Statement stmt = conn.createStatement()
-            ) {
-                stmt.execute("SHUTDOWN");
-            } catch (Exception ignored) {
-                // Fall back to process termination
-            }
-            try {
-                if (!proc.waitFor(10, TimeUnit.SECONDS)) {
-                    proc.destroy();
-                    if (!proc.waitFor(5, TimeUnit.SECONDS)) {
-                        proc.destroyForcibly();
-                        proc.waitFor(5, TimeUnit.SECONDS);
+                    Connection conn = DriverManager.getConnection(
+                            "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/?useSSL=false&allowPublicKeyRetrieval=true",
+                            "root",
+                            ""
+                    ); Statement stmt = conn.createStatement()) {
+                        stmt.execute("SHUTDOWN");
+                    } catch (Exception ignored) {
+                        // Fall back to process termination
                     }
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                proc.destroyForcibly();
-            }
+                    try {
+                        if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+                            proc.destroy();
+                            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                                proc.destroyForcibly();
+                                proc.waitFor(5, TimeUnit.SECONDS);
+                            }
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        proc.destroyForcibly();
+                    }
         }
         Path root = tempRoot;
         if (root != null && Files.exists(root)) {

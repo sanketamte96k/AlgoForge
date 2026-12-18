@@ -19,6 +19,12 @@ public interface PaperOrderRepository extends JpaRepository<PaperOrderEntity, Lo
 
     Optional<PaperOrderEntity> findByExternalUuid(UUID externalUuid);
 
+    @Query("SELECT po.paperTradingSession.portfolio.id FROM PaperOrderEntity po WHERE po.externalUuid = :externalUuid")
+    Optional<Long> findPortfolioIdByExternalUuid(@Param("externalUuid") UUID externalUuid);
+
+    @Query("SELECT po.paperTradingSession.id FROM PaperOrderEntity po WHERE po.externalUuid = :externalUuid")
+    Optional<Long> findSessionIdByExternalUuid(@Param("externalUuid") UUID externalUuid);
+
     Optional<PaperOrderEntity> findByClientOrderId(String clientOrderId);
 
     Optional<PaperOrderEntity> findByIdempotencyKey(String idempotencyKey);
@@ -79,4 +85,26 @@ public interface PaperOrderRepository extends JpaRepository<PaperOrderEntity, Lo
         @Param("statuses") Collection<OrderStatus> statuses,
         Pageable pageable
     );
+
+    Slice<PaperOrderEntity> findByPaperTradingSession_Portfolio_IdAndStatusInAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        Collection<OrderStatus> statuses,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Slice<PaperOrderEntity> findByPaperTradingSession_IdAndStatusInAndIdGreaterThanOrderByIdAsc(
+        Long sessionId,
+        Collection<OrderStatus> statuses,
+        Long afterId,
+        Pageable pageable
+    );
+
+    Slice<PaperOrderEntity> findByPaperTradingSession_Portfolio_IdAndIdGreaterThanOrderByIdAsc(
+        Long portfolioId,
+        Long afterId,
+        Pageable pageable
+    );
+
+    boolean existsByPaperTradingSession_Portfolio_IdAndUpdatedAtUtcAfter(Long portfolioId, java.time.Instant afterUtc);
 }

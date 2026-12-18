@@ -33,6 +33,21 @@ public class BacktestEquitySnapshotEntity {
     @Column(name = "equity", nullable = false, updatable = false, precision = 24, scale = 8)
     private BigDecimal equity;
 
+    @Column(name = "cash_balance", updatable = false, precision = 24, scale = 8)
+    private BigDecimal cashBalance;
+
+    @Column(name = "realized_pnl", updatable = false, precision = 24, scale = 8)
+    private BigDecimal realizedPnl;
+
+    @Column(name = "unrealized_pnl", updatable = false, precision = 24, scale = 8)
+    private BigDecimal unrealizedPnl;
+
+    @Column(name = "used_margin", updatable = false, precision = 24, scale = 8)
+    private BigDecimal usedMargin;
+
+    @Column(name = "available_margin", updatable = false, precision = 24, scale = 8)
+    private BigDecimal availableMargin;
+
     @Column(name = "cumulative_net_pnl", nullable = false, updatable = false, precision = 24, scale = 8)
     private BigDecimal cumulativeNetPnl;
 
@@ -81,6 +96,46 @@ public class BacktestEquitySnapshotEntity {
 
     public void setDrawdownPct(BigDecimal drawdownPct) {
         this.drawdownPct = drawdownPct;
+    }
+
+    public BigDecimal getCashBalance() {
+        return cashBalance;
+    }
+
+    public void setCashBalance(BigDecimal cashBalance) {
+        this.cashBalance = cashBalance;
+    }
+
+    public BigDecimal getRealizedPnl() {
+        return realizedPnl;
+    }
+
+    public void setRealizedPnl(BigDecimal realizedPnl) {
+        this.realizedPnl = realizedPnl;
+    }
+
+    public BigDecimal getUnrealizedPnl() {
+        return unrealizedPnl;
+    }
+
+    public void setUnrealizedPnl(BigDecimal unrealizedPnl) {
+        this.unrealizedPnl = unrealizedPnl;
+    }
+
+    public BigDecimal getUsedMargin() {
+        return usedMargin;
+    }
+
+    public void setUsedMargin(BigDecimal usedMargin) {
+        this.usedMargin = usedMargin;
+    }
+
+    public BigDecimal getAvailableMargin() {
+        return availableMargin;
+    }
+
+    public void setAvailableMargin(BigDecimal availableMargin) {
+        this.availableMargin = availableMargin;
     }
 
     @Override

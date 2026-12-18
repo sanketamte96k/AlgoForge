@@ -55,6 +55,61 @@ algoforge:
   exchange:
     delta-india:
       enabled: ${DELTA_EXCHANGE_ENABLED:false}
+  market-data:
+    delta-india:
+      enabled: ${MARKET_DATA_DELTA_INDIA_ENABLED:false}
+      rest-base-url: ${MARKET_DATA_DELTA_INDIA_REST_URL:https://api.india.delta.exchange}
+      ws-enabled: ${MARKET_DATA_DELTA_INDIA_WS_ENABLED:true}
+      ws-base-url: ${MARKET_DATA_DELTA_INDIA_WS_URL:wss://public-socket.india.delta.exchange}
+      connect-timeout: 3s
+      read-timeout: 8s
+      max-retries: 2
+      initial-backoff: 250ms
+      min-request-interval-ms: 150
+      ticker-stale-threshold-seconds: 60
+      ws-connect-timeout: 5s
+      ws-heartbeat-interval-seconds: 30
+      ws-watchdog-timeout-seconds: 35
+      ws-reconnect-initial-delay: 1s
+      ws-reconnect-max-delay: 60s
+      ws-consecutive-disconnect-threshold: 5
+      ws-circuit-cooldown: 30s
+      ws-inbound-queue-capacity: 512
+      ws-subscribe-system-status: true
+      ws-subscribe-all-trades: false
+    redis:
+      enabled: ${MARKET_DATA_REDIS_ENABLED:false}
+      host: ${MARKET_DATA_REDIS_HOST:localhost}
+      port: ${MARKET_DATA_REDIS_PORT:6379}
+      connect-timeout: 1500ms
+      read-timeout: 1500ms
+      ticker-ttl-seconds: 120
+      status-ttl-seconds: 90
+      key-prefix: algoforge:md
+  notifications:
+    dispatch:
+      scheduler-enabled: ${NOTIFICATION_DISPATCH_SCHEDULER_ENABLED:false}
+      poll-interval-ms: ${NOTIFICATION_DISPATCH_POLL_INTERVAL_MS:2000}
+      batch-size: ${NOTIFICATION_DISPATCH_BATCH_SIZE:50}
+      max-retries: ${NOTIFICATION_DISPATCH_MAX_RETRIES:5}
+      initial-backoff-ms: ${NOTIFICATION_DISPATCH_INITIAL_BACKOFF_MS:1000}
+      max-backoff-ms: ${NOTIFICATION_DISPATCH_MAX_BACKOFF_MS:60000}
+    websocket:
+      enabled: ${NOTIFICATION_WEBSOCKET_ENABLED:false}
+      endpoint: ${NOTIFICATION_WEBSOCKET_ENDPOINT:/ws/notifications}
+      allowed-origins:
+        - ${NOTIFICATION_WEBSOCKET_ALLOWED_ORIGIN_1:http://localhost:5173}
+        - ${NOTIFICATION_WEBSOCKET_ALLOWED_ORIGIN_2:http://127.0.0.1:5173}
+      server-heartbeat-ms: ${NOTIFICATION_WEBSOCKET_SERVER_HEARTBEAT_MS:15000}
+      client-heartbeat-ms: ${NOTIFICATION_WEBSOCKET_CLIENT_HEARTBEAT_MS:15000}
+      message-size-limit-bytes: ${NOTIFICATION_WEBSOCKET_MESSAGE_SIZE_LIMIT_BYTES:16384}
+      send-buffer-size-limit-bytes: ${NOTIFICATION_WEBSOCKET_SEND_BUFFER_LIMIT_BYTES:65536}
+      send-time-limit-ms: ${NOTIFICATION_WEBSOCKET_SEND_TIME_LIMIT_MS:10000}
+      max-sessions-per-user: ${NOTIFICATION_WEBSOCKET_MAX_SESSIONS_PER_USER:5}
+      max-total-sessions: ${NOTIFICATION_WEBSOCKET_MAX_TOTAL_SESSIONS:1000}
+      stale-session-ttl-ms: ${NOTIFICATION_WEBSOCKET_STALE_SESSION_TTL_MS:90000}
+      stale-cleanup-interval-ms: ${NOTIFICATION_WEBSOCKET_STALE_CLEANUP_INTERVAL_MS:30000}
+      require-client-ack: ${NOTIFICATION_WEBSOCKET_REQUIRE_CLIENT_ACK:true}
   security:
     bcrypt-strength: ${AUTH_BCRYPT_STRENGTH:12}
     jwt:
@@ -69,3 +124,9 @@ algoforge:
       lock-duration-minutes: ${AUTH_LOCK_DURATION_MINUTES:15}
     registration:
       default-role: ${AUTH_DEFAULT_ROLE:VIEWER}
+  quant-engine:
+    enabled: ${QUANT_ENGINE_ENABLED:false}
+    base-url: ${QUANT_ENGINE_BASE_URL:http://127.0.0.1:8095}
+    connect-timeout: 3s
+    read-timeout: 30s
+    max-candles-per-run: ${QUANT_ENGINE_MAX_CANDLES:4000}

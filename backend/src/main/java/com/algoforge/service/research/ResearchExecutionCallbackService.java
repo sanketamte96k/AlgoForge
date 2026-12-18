@@ -10,6 +10,8 @@ import com.algoforge.enums.SecurityEventSeverity;
 import com.algoforge.repository.ResearchExperimentRepository;
 import com.algoforge.service.audit.SecurityAuditService;
 import com.algoforge.service.identity.AuthenticatedUserPrincipal;
+import com.algoforge.service.notification.NotificationService;
+import com.algoforge.service.notification.dto.NotificationDtos.CreateNotificationCommand;
 import com.algoforge.service.research.dto.ResearchDtos.ResearchExperimentResponse;
 import java.time.Clock;
 import java.time.Instant;
@@ -35,6 +37,7 @@ public class ResearchExecutionCallbackService {
     private final ResearchExperimentRepository experimentRepository;
     private final ResearchFeatureConfigValidator configValidator;
     private final SecurityAuditService securityAuditService;
+    private final NotificationService notificationService;
     private final ObjectMapper objectMapper;
     private final Clock utcClock;
 
@@ -42,12 +45,14 @@ public class ResearchExecutionCallbackService {
         ResearchExperimentRepository experimentRepository,
         ResearchFeatureConfigValidator configValidator,
         SecurityAuditService securityAuditService,
+        NotificationService notificationService,
         ObjectMapper objectMapper,
         Clock utcClock
     ) {
         this.experimentRepository = experimentRepository;
         this.configValidator = configValidator;
         this.securityAuditService = securityAuditService;
+        this.notificationService = notificationService;
         this.objectMapper = objectMapper;
         this.utcClock = utcClock;
     }
@@ -203,6 +208,7 @@ public class ResearchExecutionCallbackService {
         exp.setResultSummaryJson(null);
         ResearchExperimentEntity saved = experimentRepository.saveAndFlush(exp);
 
+        String safeCorrelationId = ResearchMapper.resolveCorrelationId(correlationId);
         securityAuditService.recordSecurityAndAudit(
             null,
             AuditActorType.SYSTEM,
@@ -216,8 +222,31 @@ public class ResearchExecutionCallbackService {
             Map.of("status", fromStatus),
             Map.of("status", AsyncJobStatus.FAILED.name(), "workerId", workerId == null ? "worker" : workerId.trim()),
             "127.0.0.1",
-            ResearchMapper.resolveCorrelationId(correlationId)
+            safeCorrelationId
         );
+
+        notificationService.createNotification(new CreateNotificationCommand(
+            saved.getUser().getId(),
+            "STRATEGY_VALIDATION_FAILED",
+            null,
+            "RESEARCH",
+            null,
+            null,
+            null,
+            Map.of(
+                "experimentUuid", saved.getExternalUuid().toString(),
+                "title", saved.getTitle(),
+                "reason", failureReason.trim(),
+                "workerId", workerId == null ? "worker" : workerId.trim()
+            ),
+            "research-failed:" + saved.getExternalUuid(),
+            safeCorrelationId,
+            saved.getStrategyVersion() != null ? saved.getStrategyVersion().getExternalUuid() : null,
+            null,
+            null,
+            null,
+            null
+        ));
         return ResearchMapper.toExperimentResponse(ResearchMapper.initializeExperiment(saved), configValidator);
     }
 

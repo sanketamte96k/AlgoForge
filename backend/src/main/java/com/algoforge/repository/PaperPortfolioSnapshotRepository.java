@@ -41,6 +41,28 @@ public interface PaperPortfolioSnapshotRepository extends JpaRepository<PaperPor
         Pageable pageable
     );
 
+    Slice<PaperPortfolioSnapshotEntity> findByPortfolio_IdOrderByCapturedAtUtcAscIdAsc(
+        Long portfolioId,
+        Pageable pageable
+    );
+
+    @Query("""
+        SELECT pps
+          FROM PaperPortfolioSnapshotEntity pps
+         WHERE pps.portfolio.id = :portfolioId
+           AND (
+               pps.capturedAtUtc > :cursorCapturedAtUtc
+               OR (pps.capturedAtUtc = :cursorCapturedAtUtc AND pps.id > :cursorId)
+           )
+         ORDER BY pps.capturedAtUtc ASC, pps.id ASC
+        """)
+    Slice<PaperPortfolioSnapshotEntity> findSliceAfterCursor(
+        @Param("portfolioId") Long portfolioId,
+        @Param("cursorCapturedAtUtc") Instant cursorCapturedAtUtc,
+        @Param("cursorId") Long cursorId,
+        Pageable pageable
+    );
+
     /**
      * @deprecated Unbounded session snapshot history; use
      *     {@link #findByPaperTradingSession_IdOrderByCapturedAtUtcDescIdDesc(Long, Pageable)} instead.
@@ -52,4 +74,6 @@ public interface PaperPortfolioSnapshotRepository extends JpaRepository<PaperPor
         Long paperTradingSessionId,
         Pageable pageable
     );
+
+    boolean existsByPortfolio_Id(Long portfolioId);
 }

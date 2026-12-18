@@ -1,6 +1,7 @@
 package com.algoforge.repository;
 
 import com.algoforge.entity.AuditLogEntity;
+import com.algoforge.enums.AuditActorType;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -68,4 +69,29 @@ public interface AuditLogRepository extends JpaRepository<AuditLogEntity, Long> 
     List<AuditLogEntity> findByCorrelationId(String correlationId);
 
     Slice<AuditLogEntity> findByCorrelationIdOrderByIdAsc(String correlationId, Pageable pageable);
+
+    @Query("""
+        SELECT al
+          FROM AuditLogEntity al
+         WHERE (:eventType IS NULL OR al.eventType = :eventType)
+           AND (:actorType IS NULL OR al.actorType = :actorType)
+           AND (:actorUserId IS NULL OR al.actorUser.id = :actorUserId)
+           AND (:entityType IS NULL OR al.entityType = :entityType)
+           AND (:entityId IS NULL OR al.entityId = :entityId)
+           AND (:correlationId IS NULL OR al.correlationId = :correlationId)
+           AND (:fromUtc IS NULL OR al.occurredAtUtc >= :fromUtc)
+           AND (:toUtc IS NULL OR al.occurredAtUtc <= :toUtc)
+         ORDER BY al.occurredAtUtc DESC, al.id DESC
+        """)
+    Page<AuditLogEntity> findFilteredAuditLogs(
+        @Param("eventType") String eventType,
+        @Param("actorType") AuditActorType actorType,
+        @Param("actorUserId") Long actorUserId,
+        @Param("entityType") String entityType,
+        @Param("entityId") String entityId,
+        @Param("correlationId") String correlationId,
+        @Param("fromUtc") Instant fromUtc,
+        @Param("toUtc") Instant toUtc,
+        Pageable pageable
+    );
 }

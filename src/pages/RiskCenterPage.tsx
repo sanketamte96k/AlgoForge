@@ -1,477 +1,467 @@
 import {
   Activity,
   AlertTriangle,
-  DollarSign,
-  Info,
-  Layers,
+  RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   TrendingDown,
-  Wallet,
 } from 'lucide-react'
-import { lazy, Suspense, useMemo, useState } from 'react'
-import { LoadingFallback } from '../components/LoadingFallback'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChartCard } from '../components/ChartCard'
+import { DataStateBanner } from '../components/DataStateBanner'
+import { classifyApiError, type DataViewState } from '../utils/apiErrors'
 import { MetricCard } from '../components/MetricCard'
 import { PageHeader } from '../components/PageHeader'
 import { StatusIndicator } from '../components/StatusIndicator'
-import { RiskConfigPanel } from '../components/risk/RiskConfigPanel'
-
-const LossAndDrawdownMonitor = lazy(() =>
-  import('../components/risk/LossAndDrawdownMonitor').then((m) => ({
-    default: m.LossAndDrawdownMonitor,
-  })),
-)
-const MarginAndLeverageMonitor = lazy(() =>
-  import('../components/risk/MarginAndLeverageMonitor').then((m) => ({
-    default: m.MarginAndLeverageMonitor,
-  })),
-)
-const PortfolioExposureMonitor = lazy(() =>
-  import('../components/risk/PortfolioExposureMonitor').then((m) => ({
-    default: m.PortfolioExposureMonitor,
-  })),
-)
-const RiskRulesEnginePreview = lazy(() =>
-  import('../components/risk/RiskRulesEnginePreview').then((m) => ({
-    default: m.RiskRulesEnginePreview,
-  })),
-)
-import {
-  DEMO_POSITION_MARGINS,
-  DEMO_RISK_DAILY_HISTORY,
-  DEMO_STRATEGY_EXPOSURES,
-  INITIAL_RISK_CONFIG_HISTORY,
-  INITIAL_RISK_RULE_EVENTS,
-  PROPOSED_DEMO_RISK_DEFAULTS,
-} from '../services/mockRiskCenterData'
+import { useDemoAuth } from '../context/demoAuth'
+import { portfolioApi } from '../services/portfolioApi'
+import { riskApi } from '../services/riskApi'
 import type {
-  RiskConfigHistoryEntry,
-  RiskPolicyConfig,
-  RiskRuleId,
-  SimulatedRuleEvent,
-} from '../types/riskCenter'
-import { formatCurrency } from '../utils/formatters'
+  EmergencyStopResponse,
+  PortfolioResponse,
+  PortfolioRiskStateSummaryResponse,
+  RiskConfigurationResponse,
+  RiskEventResponse,
+  SimulationRiskPolicyDefaultsResponse,
+} from '../types/backendDomain'
+import {
+  formatCurrencyAmount,
+  formatDecimalQuantity,
+  formatNotificationTimestampIst,
+} from '../utils/formatters'
 
-type RiskTab = 'config' | 'exposure' | 'loss_dd' | 'margin' | 'rules'
-
-function nowStamp(): string {
-  return new Date().toISOString().replace('T', ' ').slice(0, 16)
-}
+type RiskTab = 'overview' | 'events' | 'stops'
 
 export function RiskCenterPage() {
-  const [policy, setPolicy] = useState<RiskPolicyConfig>(
-    PROPOSED_DEMO_RISK_DEFAULTS,
-  )
-  const [configHistory, setConfigHistory] = useState<RiskConfigHistoryEntry[]>(
-    INITIAL_RISK_CONFIG_HISTORY,
-  )
-  const [activeTab, setActiveTab] = useState<RiskTab>('config')
+  const { hasBackendSession, hasPermission } = useDemoAuth()
+  const canReadRisk = hasBackendSession && hasPermission('RISK_READ')
+  const canReadPortfolio = hasBackendSession && hasPermission('PORTFOLIO_READ')
+  const canEditRisk = hasBackendSession && hasPermission('RISK_EDIT')
+  const canEmergencyStop = hasBackendSession && hasPermission('EMERGENCY_STOP')
 
-  const [activeRuleTriggers, setActiveRuleTriggers] = useState<
-    Record<RiskRuleId, boolean>
-  >({
-    daily_loss: false,
-    emergency_loss: false,
-    exposure_limit: false,
-    leverage_limit: true,
-    market_data_safety: true,
-  })
-  const [newEntriesBlocked, setNewEntriesBlocked] = useState(true)
-  const [tradingLocked, setTradingLocked] = useState(false)
-  const [ruleEvents, setRuleEvents] = useState<SimulatedRuleEvent[]>(
-    INITIAL_RISK_RULE_EVENTS,
-  )
+  const [activeTab, setActiveTab] = useState<RiskTab>('overview')
+  const [viewState, setViewState] = useState<DataViewState>('loading')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [isMutating, setIsMutating] = useState(false)
 
-  const summary = useMemo(() => {
-    const latest = DEMO_RISK_DAILY_HISTORY[DEMO_RISK_DAILY_HISTORY.length - 1]
-    const portfolioEquity = latest.portfolioEquity
-    const dailyNetPnl = latest.dailyNetPnl
-    const currentDailyLossPct = Math.abs(Math.min(0, latest.dailyNetPnlPct))
-    const dailyLossUtilPct = Number(
-      (
-        (currentDailyLossPct / Math.max(0.1, policy.dailyLossLimitPct)) *
-        100
-      ).toFixed(1),
-    )
-    const currentDrawdownPct = latest.drawdownPct
-    const usedMargin = DEMO_POSITION_MARGINS.reduce(
-      (s, r) => s + r.usedMarginUsd,
-      0,
-    )
-    const marginUtilPct = Number(
-      ((usedMargin / Math.max(1, portfolioEquity)) * 100).toFixed(1),
-    )
-    const totalExposure = DEMO_STRATEGY_EXPOSURES.reduce(
-      (s, r) => s + r.grossExposureUsd,
-      0,
-    )
-    const activeAlertsCount = Object.values(activeRuleTriggers).filter(Boolean).length
+  const [activeConfig, setActiveConfig] = useState<RiskConfigurationResponse | null>(null)
+  const [policyDefaults, setPolicyDefaults] =
+    useState<SimulationRiskPolicyDefaultsResponse | null>(null)
+  const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null)
+  const [riskState, setRiskState] = useState<PortfolioRiskStateSummaryResponse | null>(null)
+  const [events, setEvents] = useState<RiskEventResponse[]>([])
+  const [stops, setStops] = useState<EmergencyStopResponse[]>([])
 
-    return {
-      portfolioEquity,
-      dailyNetPnl,
-      dailyLossUtilPct,
-      currentDrawdownPct,
-      marginUtilPct,
-      totalExposure,
-      activeAlertsCount,
+  const requestSeqRef = useRef(0)
+
+  const loadRiskData = useCallback(async () => {
+    if (!hasBackendSession) {
+      setViewState('unauthenticated')
+      setErrorMessage(
+        'Sign in with a backend account to load configured risk limits, exposure metrics, risk events, and emergency stops.',
+      )
+      return
     }
-  }, [policy.dailyLossLimitPct, activeRuleTriggers])
-
-  const handleApplyConfig = (next: RiskPolicyConfig) => {
-    const entry: RiskConfigHistoryEntry = {
-      id: `rchg-${Date.now()}`,
-      timestamp: nowStamp(),
-      actor: 'Demo Operator',
-      previousProfile: policy.profile,
-      newProfile: next.profile,
-      summary: `Updated policy (${next.riskPerTradePct}% risk/trade, ${next.dailyLossLimitPct}% daily loss, ${next.emergencyLossThresholdPct}% emergency, ${next.maxDrawdownPct}% max DD, ${next.maxMarginUtilizationPct}% margin, ${next.maxSingleInstrumentPct}% single, ${next.combinedBtcEthPct}% BTC+ETH, ${next.maxLeverage}x lev).`,
+    if (!canReadRisk) {
+      setViewState('unauthorized')
+      setErrorMessage('Missing RISK_READ permission.')
+      return
     }
-    setPolicy(next)
-    setConfigHistory((prev) => [entry, ...prev])
-  }
 
-  const handleSimulateRule = (ruleId: RiskRuleId) => {
-    setActiveRuleTriggers((prev) => ({ ...prev, [ruleId]: true }))
-    const stamp = nowStamp()
+    const seq = ++requestSeqRef.current
+    setViewState('loading')
+    setActionError(null)
+    try {
+      const [configRes, defaultsRes, eventsPage, stopsPage, portfoliosPage] = await Promise.all([
+        riskApi.getActiveConfiguration('PAPER').catch(() => null),
+        riskApi.getSimulationDefaults(),
+        riskApi.listEvents({ page: 0, size: 50 }),
+        riskApi.listEmergencyStops({ page: 0, size: 20 }),
+        canReadPortfolio
+          ? portfolioApi.listPortfolios({ scope: 'PAPER', page: 0, size: 10 })
+          : Promise.resolve({
+              items: [],
+              page: 0,
+              size: 10,
+              hasNext: false,
+              totalElements: 0,
+              totalPages: 0,
+            }),
+      ])
 
-    if (ruleId === 'daily_loss') {
-      setNewEntriesBlocked(true)
-      setRuleEvents((prev) => [
-        {
-          id: `rrev-${Date.now()}`,
-          timestamp: stamp,
-          ruleId,
-          ruleName: 'Daily Loss Limit',
-          severity: 'warning',
-          actionsExecuted: [
-            `Simulated daily loss reached -${policy.dailyLossLimitPct}% limit.`,
-            'Blocked new strategy entries.',
-            'Cancelled eligible simulated pending entry orders.',
-            'Existing open positions preserved (NOT auto-closed).',
-          ],
-        },
-        ...prev,
-      ])
-    } else if (ruleId === 'emergency_loss') {
-      setNewEntriesBlocked(true)
-      setTradingLocked(true)
-      setRuleEvents((prev) => [
-        {
-          id: `rrev-${Date.now()}`,
-          timestamp: stamp,
-          ruleId,
-          ruleName: 'Emergency Loss Threshold',
-          severity: 'danger',
-          actionsExecuted: [
-            `Simulated emergency threshold -${policy.emergencyLossThresholdPct}% breached.`,
-            'Blocked new entries & cancelled eligible pending entry orders.',
-            'Simulated emergency closure attempts & verified remaining exposure.',
-            'Locked trading pending manual administrator intervention.',
-          ],
-        },
-        ...prev,
-      ])
-    } else if (ruleId === 'exposure_limit') {
-      setNewEntriesBlocked(true)
-      setRuleEvents((prev) => [
-        {
-          id: `rrev-${Date.now()}`,
-          timestamp: stamp,
-          ruleId,
-          ruleName: 'Exposure Limits',
-          severity: 'warning',
-          actionsExecuted: [
-            `Simulated BTC exposure exceeded ${policy.maxSingleInstrumentPct}% single-instrument or ${policy.combinedBtcEthPct}% BTC+ETH cap.`,
-            'Prevented new entries exceeding configured exposure limits.',
-          ],
-        },
-        ...prev,
-      ])
-    } else if (ruleId === 'leverage_limit') {
-      setRuleEvents((prev) => [
-        {
-          id: `rrev-${Date.now()}`,
-          timestamp: stamp,
-          ruleId,
-          ruleName: 'Leverage Limits',
-          severity: 'warning',
-          actionsExecuted: [
-            `Detected simulated position leverage above ${policy.maxLeverage.toFixed(1)}x cap.`,
-            'Blocked new entries exceeding configured leverage limit.',
-          ],
-        },
-        ...prev,
-      ])
-    } else {
-      setNewEntriesBlocked(true)
-      setRuleEvents((prev) => [
-        {
-          id: `rrev-${Date.now()}`,
-          timestamp: stamp,
-          ruleId,
-          ruleName: 'Market Data Safety',
-          severity: 'warning',
-          actionsExecuted: [
-            'Market data feed offline/stale detected in frontend simulation.',
-            'Blocked new strategy entries and alerted operator.',
-          ],
-        },
-        ...prev,
-      ])
+      if (seq !== requestSeqRef.current) return
+
+      setActiveConfig(configRes)
+      setPolicyDefaults(defaultsRes)
+      setEvents(eventsPage.items)
+      setStops(stopsPage.items)
+
+      const activePort =
+        portfoliosPage.items.find((p) => p.active) ?? portfoliosPage.items[0] ?? null
+      setPortfolio(activePort)
+
+      if (activePort && configRes) {
+        const stateRes = await riskApi
+          .getPortfolioRiskState(activePort.externalUuid)
+          .catch(() => null)
+        if (seq !== requestSeqRef.current) return
+        setRiskState(stateRes)
+      } else {
+        setRiskState(null)
+      }
+
+      setViewState('ready')
+    } catch (error) {
+      if (seq !== requestSeqRef.current) return
+      const classified = classifyApiError(error)
+      setViewState(classified.state)
+      setErrorMessage(classified.message)
     }
-  }
+  }, [hasBackendSession, canReadRisk, canReadPortfolio])
 
-  const handleManualUnlock = () => {
-    setTradingLocked(false)
-    setRuleEvents((prev) => [
-      {
-        id: `rrev-${Date.now()}`,
-        timestamp: nowStamp(),
-        ruleId: 'emergency_loss',
-        ruleName: 'Manual Risk Unlock (Demo)',
-        severity: 'info',
-        actionsExecuted: [
-          'Administrator manually unlocked simulated trading lock.',
-          'New entries remain subject to active market data and exposure checks.',
-        ],
-      },
-      ...prev,
-    ])
-  }
-
-  const handleResetSimulations = () => {
-    setActiveRuleTriggers({
-      daily_loss: false,
-      emergency_loss: false,
-      exposure_limit: false,
-      leverage_limit: false,
-      market_data_safety: false,
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadRiskData()
+      }
     })
-    setNewEntriesBlocked(false)
-    setTradingLocked(false)
+    return () => {
+      cancelled = true
+    }
+  }, [loadRiskData])
+
+  const handleInitPaperDefaults = async () => {
+    if (!canEditRisk || isMutating) return
+    setIsMutating(true)
+    setActionError(null)
+    try {
+      await riskApi.initializePaperDefaults({
+        profileCode: 'BALANCED',
+        profileName: 'Balanced Simulation Profile',
+        reason: 'Initialized default PAPER risk configuration from Risk Center UI',
+      })
+      await loadRiskData()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsMutating(false)
+    }
   }
+
+  const handleAckEvent = async (eventUuid: string) => {
+    if (!canEditRisk || isMutating) return
+    setIsMutating(true)
+    setActionError(null)
+    try {
+      await riskApi.acknowledgeEvent(eventUuid, 'Acknowledged by operator in Risk Center')
+      await loadRiskData()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
+  const handleTriggerStop = async () => {
+    if (!canEmergencyStop || isMutating) return
+    setIsMutating(true)
+    setActionError(null)
+    try {
+      await riskApi.triggerEmergencyStop({
+        portfolioUuid: portfolio?.externalUuid ?? null,
+        scope: portfolio ? 'PORTFOLIO' : 'GLOBAL',
+        triggerSource: 'MANUAL',
+        reason: 'Manual emergency stop triggered from Risk Center UI',
+      })
+      await loadRiskData()
+    } catch (error) {
+      setActionError(classifyApiError(error).message)
+    } finally {
+      setIsMutating(false)
+    }
+  }
+
+  const activeStops = stops.filter((s) => s.active)
+  const currency = portfolio?.reportingCurrency ?? 'INR'
 
   return (
     <div className="space-y-4 sm:space-y-5">
       <PageHeader
         title="Risk Center"
-        description="Centralized risk policies, portfolio exposure concentration, daily loss & drawdown limits, margin tracking, and rule engine previews."
-        badge="SIMULATED DEMO DATA"
+        description="Persisted portfolio risk configurations, drawdown/loss monitors, emergency-stop state, and violation logs."
+        badge={activeConfig ? `CONFIG v${activeConfig.configVersion}` : 'UNCONFIGURED'}
         actions={
-          <StatusIndicator
-            label="Risk Engine"
-            value={tradingLocked ? 'LOCKED (Sim)' : 'Demo Guard Active'}
-            tone={tradingLocked ? 'danger' : 'warning'}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusIndicator
+              label="Emergency Lock"
+              value={activeStops.length > 0 || riskState?.emergencyLockActive ? 'ACTIVE' : 'Clear'}
+              tone={activeStops.length > 0 || riskState?.emergencyLockActive ? 'danger' : 'success'}
+            />
+            {canEditRisk && !activeConfig && (
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={() => void handleInitPaperDefaults()}
+                className="rounded-lg bg-[#9fe870] px-3 py-1.5 text-xs font-semibold text-[#0b0d10] hover:bg-[#b5f28d] disabled:opacity-50"
+              >
+                Initialize Paper Risk Defaults
+              </button>
+            )}
+            {canEmergencyStop && (
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={() => void handleTriggerStop()}
+                className="rounded-lg border border-[#ef4444]/40 bg-[#ef4444]/15 px-3 py-1.5 text-xs font-semibold text-[#fca5a5] hover:bg-[#ef4444]/25 disabled:opacity-50"
+              >
+                Trigger Emergency Stop
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!canReadRisk}
+              onClick={() => void loadRiskData()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#252c38] bg-[#13171e] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-[#323c4c] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+          </div>
         }
       />
 
-      <div className="flex items-center gap-2 rounded-lg border border-[#252c38] bg-[#13171e] px-3.5 py-2.5 text-xs text-slate-400">
-        <Info className="h-4 w-4 shrink-0 text-[#9fe870]" aria-hidden="true" />
-        <span>
-          <strong className="text-slate-200">SIMULATED DEMO DATA:</strong>{' '}
-          Proposed defaults and risk engine evaluations are illustrative frontend simulations, not approved live trading settings or connected exchange guardrails.
-        </span>
-      </div>
+      {viewState !== 'ready' && (
+        <DataStateBanner
+          state={viewState}
+          title="Risk Center Status"
+          message={errorMessage}
+          onRetry={viewState !== 'unauthenticated' ? () => void loadRiskData() : undefined}
+        />
+      )}
 
-      {/* 1. Risk Dashboard (8 KPI Cards) */}
-      <section
-        aria-label="Risk Center KPI summary"
-        className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4"
-      >
+      {actionError && (
+        <DataStateBanner state="error" title="Risk Action Failed" message={actionError} />
+      )}
+
+      <section className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
-          label="Portfolio Equity"
-          value={formatCurrency(summary.portfolioEquity)}
-          delta={policy.profile}
-          deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA • Reference capital"
-          icon={<Wallet className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Daily Net P&L"
-          value={formatCurrency(summary.dailyNetPnl, true)}
-          delta="-0.31%"
-          deltaTone={summary.dailyNetPnl >= 0 ? 'profit' : 'loss'}
-          sublabel="SIMULATED DEMO DATA • Today net"
-          icon={<DollarSign className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Daily Loss Limit Util."
-          value={`${summary.dailyLossUtilPct}%`}
-          delta={`Cap -${policy.dailyLossLimitPct}%`}
-          deltaTone={summary.dailyLossUtilPct > 75 ? 'loss' : 'neutral'}
-          sublabel="SIMULATED DEMO DATA • Daily budget"
-          icon={<Activity className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Current Drawdown"
-          value={`${summary.currentDrawdownPct.toFixed(2)}%`}
-          delta="Rolling"
-          deltaTone="loss"
-          sublabel="SIMULATED DEMO DATA • Peak-to-current"
-          icon={<TrendingDown className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Maximum Drawdown Limit"
-          value={`-${policy.maxDrawdownPct.toFixed(1)}%`}
-          delta={`Emerg -${policy.emergencyLossThresholdPct}%`}
-          deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA • Policy ceiling"
-          icon={<ShieldAlert className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Margin Utilization"
-          value={`${summary.marginUtilPct}%`}
-          delta={`Cap ${policy.maxMarginUtilizationPct}%`}
-          deltaTone={
-            summary.marginUtilPct > policy.maxMarginUtilizationPct
-              ? 'loss'
-              : 'neutral'
+          label="Active Risk Equity"
+          value={
+            riskState ? formatCurrencyAmount(riskState.currentEquity, currency) : '—'
           }
-          sublabel="SIMULATED DEMO DATA • Isolated mode"
-          icon={<Layers className="h-4 w-4" aria-hidden="true" />}
-        />
-        <MetricCard
-          label="Total Portfolio Exposure"
-          value={formatCurrency(summary.totalExposure)}
-          delta="Gross notional"
+          delta={
+            riskState ? `Drawdown: ${formatDecimalQuantity(riskState.drawdownPct, 2)}%` : 'No state'
+          }
           deltaTone="neutral"
-          sublabel="SIMULATED DEMO DATA • BTC+ETH+PAXG"
-          icon={<Layers className="h-4 w-4" aria-hidden="true" />}
+          icon={<ShieldCheck className="h-4 w-4" />}
         />
         <MetricCard
-          label="Active Risk Alerts"
-          value={String(summary.activeAlertsCount)}
-          delta={tradingLocked ? 'Locked' : 'Monitoring'}
-          deltaTone={summary.activeAlertsCount > 0 ? 'loss' : 'profit'}
-          sublabel="SIMULATED DEMO DATA • Rule triggers"
-          icon={<AlertTriangle className="h-4 w-4" aria-hidden="true" />}
+          label="IST Daily Loss %"
+          value={
+            riskState ? `${formatDecimalQuantity(riskState.dailyLossPct, 2)}%` : '—'
+          }
+          delta={
+            activeConfig
+              ? `Limit: ${formatDecimalQuantity(activeConfig.dailyLossLimitPct, 2)}%`
+              : 'Not configured'
+          }
+          deltaTone={riskState?.dailyBlockActive ? 'loss' : 'neutral'}
+          icon={<TrendingDown className="h-4 w-4" />}
+        />
+        <MetricCard
+          label="Max Leverage Cap"
+          value={
+            activeConfig
+              ? `${formatDecimalQuantity(activeConfig.maxLeverage, 2)}x`
+              : 'Not configured'
+          }
+          delta={
+            activeConfig
+              ? `Risk/Trade: ${formatDecimalQuantity(activeConfig.riskPerTradePct, 2)}%`
+              : 'Requires initialization'
+          }
+          deltaTone="neutral"
+          icon={<Activity className="h-4 w-4" />}
+        />
+        <MetricCard
+          label="Emergency Stops & Events"
+          value={`${activeStops.length} active`}
+          delta={`${events.length} risk events`}
+          deltaTone={activeStops.length > 0 ? 'loss' : 'neutral'}
+          icon={<ShieldAlert className="h-4 w-4" />}
         />
       </section>
 
-      {/* Workspace Tabs */}
-      <div
-        role="tablist"
-        aria-label="Risk Center modules"
-        className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'config'}
-          onClick={() => setActiveTab('config')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'config'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Risk Configuration ({policy.profile})
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'exposure'}
-          onClick={() => setActiveTab('exposure')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'exposure'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Portfolio Exposure Monitor
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'loss_dd'}
-          onClick={() => setActiveTab('loss_dd')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'loss_dd'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Daily Loss & Drawdown
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'margin'}
-          onClick={() => setActiveTab('margin')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'margin'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Margin & Leverage
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'rules'}
-          onClick={() => setActiveTab('rules')}
-          className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-            activeTab === 'rules'
-              ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
-              : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Rules Engine Preview ({summary.activeAlertsCount} active)
-        </button>
+      <div role="tablist" className="flex flex-wrap gap-2 border-b border-[#252c38] pb-3">
+        {[
+          { id: 'overview' as const, label: 'Configured Limits' },
+          { id: 'events' as const, label: `Risk Events (${events.length})` },
+          { id: 'stops' as const, label: `Emergency Stops (${stops.length})` },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`rounded-lg border px-3.5 py-2 text-xs font-medium ${
+              activeTab === tab.id
+                ? 'border-[#9fe870]/45 bg-[#9fe870]/12 text-[#9fe870]'
+                : 'border-[#252c38] bg-[#13171e] text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
-      {activeTab === 'config' && (
-        <RiskConfigPanel
-          key={JSON.stringify(policy)}
-          activeConfig={policy}
-          history={configHistory}
-          onApplyConfig={handleApplyConfig}
-        />
+      {activeTab === 'overview' && (
+        <ChartCard
+          title={activeConfig ? 'Active Persisted Risk Configuration' : 'No Active Risk Configuration Persisted'}
+          subtitle={
+            activeConfig
+              ? `${activeConfig.profileName} (${activeConfig.profileCode}) • ${activeConfig.tradingDayTimezone}`
+              : 'Showing backend default policy blueprint only until a configuration is initialized'
+          }
+          badge={activeConfig ? 'PERSISTED' : 'UNPERSISTED DEFAULTS'}
+        >
+          {!activeConfig && !policyDefaults ? (
+            <p className="p-6 text-center text-xs text-slate-400">
+              No risk policy data loaded.
+            </p>
+          ) : (
+            <dl className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  label: 'Risk Per Trade %',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.riskPerTradePct, 2)}%`,
+                },
+                {
+                  label: 'Max Leverage',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.maxLeverage, 2)}x`,
+                },
+                {
+                  label: 'Daily Loss Limit %',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.dailyLossLimitPct, 2)}%`,
+                },
+                {
+                  label: 'Emergency Loss Limit %',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.emergencyLossLimitPct, 2)}%`,
+                },
+                {
+                  label: 'Max Portfolio Drawdown %',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.maxPortfolioDrawdownPct, 2)}%`,
+                },
+                {
+                  label: 'Max Margin Utilization %',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.maxMarginUtilizationPct, 2)}%`,
+                },
+                {
+                  label: 'Min Liquidation Buffer %',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.minLiquidationBufferPct, 2)}%`,
+                },
+                {
+                  label: 'Max Correlated Exposure %',
+                  val: `${formatDecimalQuantity((activeConfig ?? policyDefaults)?.maxCorrelatedExposurePct, 2)}%`,
+                },
+              ].map((row) => (
+                <div
+                  key={row.label}
+                  className="rounded-lg border border-[#252c38] bg-[#0b0d10] p-3"
+                >
+                  <dt className="text-slate-500">{row.label}</dt>
+                  <dd className="mt-1 font-mono font-semibold text-slate-100">{row.val}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </ChartCard>
       )}
 
-      {activeTab === 'exposure' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Portfolio Exposure Monitor..." />}>
-          <PortfolioExposureMonitor
-            policy={policy}
-            portfolioEquityUsd={summary.portfolioEquity}
-          />
-        </Suspense>
+      {activeTab === 'events' && (
+        <ChartCard
+          title="Persisted Risk Events"
+          subtitle="Policy breaches, circuit breakers, and guardrail blocks"
+          badge={`${events.length} EVENTS`}
+        >
+          {events.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 p-8 text-center text-xs text-slate-400">
+              No risk events recorded.
+            </p>
+          ) : (
+            <div className="space-y-2.5 text-xs">
+              {events.map((ev) => (
+                <div
+                  key={ev.externalUuid}
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-[#252c38] bg-[#0b0d10] p-3.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-300" />
+                      <span className="font-mono font-semibold text-slate-100">
+                        {ev.eventCategory} ({ev.severity})
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        {formatNotificationTimestampIst(ev.occurredAtUtc)}
+                      </span>
+                    </div>
+                    <p className="text-slate-300">{ev.detail}</p>
+                    <p className="font-mono text-[11px] text-slate-500">
+                      Action: {ev.actionTaken}
+                      {ev.acknowledgedByUsername ? ` • Ack by ${ev.acknowledgedByUsername}` : ''}
+                    </p>
+                  </div>
+                  {canEditRisk && !ev.acknowledgedByUsername && (
+                    <button
+                      type="button"
+                      disabled={isMutating}
+                      onClick={() => void handleAckEvent(ev.externalUuid)}
+                      className="rounded border border-[#9fe870]/40 bg-[#9fe870]/10 px-2.5 py-1 font-medium text-[#9fe870]"
+                    >
+                      Acknowledge
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </ChartCard>
       )}
 
-      {activeTab === 'loss_dd' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Loss & Drawdown Monitor..." />}>
-          <LossAndDrawdownMonitor policy={policy} />
-        </Suspense>
-      )}
-
-      {activeTab === 'margin' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Margin & Leverage Monitor..." />}>
-          <MarginAndLeverageMonitor
-            policy={policy}
-            portfolioEquityUsd={summary.portfolioEquity}
-          />
-        </Suspense>
-      )}
-
-      {activeTab === 'rules' && (
-        <Suspense fallback={<LoadingFallback compact label="Loading Rules Engine Preview..." />}>
-          <RiskRulesEnginePreview
-            policy={policy}
-            newEntriesBlocked={newEntriesBlocked}
-            tradingLocked={tradingLocked}
-            activeRuleTriggers={activeRuleTriggers}
-            ruleEvents={ruleEvents}
-            onSimulateRule={handleSimulateRule}
-            onManualUnlock={handleManualUnlock}
-            onResetSimulations={handleResetSimulations}
-          />
-        </Suspense>
+      {activeTab === 'stops' && (
+        <ChartCard
+          title="Emergency Stop Ledger"
+          subtitle="Persisted kill-switch activations and clearance history"
+          badge={`${stops.length} RECORDS`}
+        >
+          {stops.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 p-8 text-center text-xs text-slate-400">
+              No emergency stops have been triggered.
+            </p>
+          ) : (
+            <div className="space-y-2.5 text-xs">
+              {stops.map((stop) => (
+                <div
+                  key={stop.externalUuid}
+                  className="rounded-lg border border-[#252c38] bg-[#0b0d10] p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-100">
+                      {stop.scope} • {stop.triggerSource} •{' '}
+                      {stop.active ? 'ACTIVE LOCK' : 'RESET'}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {formatNotificationTimestampIst(stop.triggeredAtUtc)}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-slate-300">{stop.reason}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </ChartCard>
       )}
     </div>
   )

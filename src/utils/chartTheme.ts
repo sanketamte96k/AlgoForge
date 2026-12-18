@@ -1,3 +1,5 @@
+import { formatInr } from './formatters'
+
 export const CHART_GRID_COLOR = '#202733'
 export const CHART_AXIS_COLOR = '#64748b'
 export const CHART_ZERO_LINE_COLOR = '#323c4c'
@@ -23,11 +25,10 @@ export const CHART_CURSOR_BAR = {
 export const CHART_MARGIN_DEFAULT = {
   top: 10,
   right: 14,
-  left: 2,
+  left: 6,
   bottom: 2,
 } as const
 
-export function formatUsdAxisTick(v: number): string {
-  if (v < 0) return `-$${Math.abs(v).toLocaleString('en-US')}`
-  return `$${v.toLocaleString('en-US')}`
+export function formatInrAxisTick(v: number): string {
+  return formatInr(v, false, 0)
 }

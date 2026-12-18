@@ -11,7 +11,9 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useDemoAuth } from '../context/demoAuth'
+import { useNotifications } from '../context/notificationsContext'
 import type { TradingMode } from '../types/trading'
+import { formatNotificationTimestampIst } from '../utils/formatters'
 import { StatusIndicator } from './StatusIndicator'
 
 interface TopbarProps {
@@ -30,7 +32,14 @@ export function Topbar({
   const controlsRef = useRef<HTMLDivElement>(null)
   const location = useLocation()
   const navigate = useNavigate()
-  const { logoutDemo } = useDemoAuth()
+  const { logout, hasBackendSession, user } = useDemoAuth()
+  const {
+    recentItems,
+    unreadCount,
+    wsStatus,
+    canManageNotifications,
+    markAsRead,
+  } = useNotifications()
 
   const notifOpen = openMenu === 'notif' && openAtPath === location.pathname
   const profileOpen = openMenu === 'profile' && openAtPath === location.pathname
@@ -87,7 +96,7 @@ export function Topbar({
                 Algo<span className="text-[#9fe870]">Forge</span>
               </span>
               <span className="hidden rounded border border-[#252c38] bg-[#181d26] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 sm:inline-flex">
-                Demo UI
+                {hasBackendSession ? 'Live Session' : 'Demo Sandbox'}
               </span>
             </div>
           </Link>
@@ -95,22 +104,22 @@ export function Topbar({
 
         {/* Center/Right: Status indicators & controls */}
         <div ref={controlsRef} className="flex items-center gap-2 sm:gap-2.5">
-          {/* Mock Infrastructure Telemetry */}
+          {/* Truthful Infrastructure Telemetry */}
           <div className="hidden xl:flex items-center gap-2">
             <StatusIndicator
               label="Exchange"
               value="Disconnected"
-              tone="neutral"
+              tone="danger"
             />
             <StatusIndicator
               label="Market Data"
-              value="Offline"
+              value="Not Connected"
               tone="neutral"
             />
             <StatusIndicator
-              label="Risk Engine"
-              value="Standby"
-              tone="warning"
+              label="Backend"
+              value={hasBackendSession ? 'Authenticated' : 'Not Signed In'}
+              tone={hasBackendSession ? 'success' : 'neutral'}
             />
           </div>
 
@@ -119,12 +128,12 @@ export function Topbar({
             <StatusIndicator
               label="Exchange"
               value="Disconnected"
-              tone="neutral"
+              tone="danger"
             />
             <StatusIndicator
-              label="Risk"
-              value="Standby"
-              tone="warning"
+              label="Backend"
+              value={hasBackendSession ? 'Auth' : 'Offline'}
+              tone={hasBackendSession ? 'success' : 'neutral'}
               compact
             />
           </div>
@@ -176,15 +185,42 @@ export function Topbar({
               className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#252c38] bg-[#161b23] text-slate-300 transition-colors hover:border-[#323c4c] hover:text-white"
             >
               <Bell className="h-4 w-4" />
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#9fe870]" />
+              {unreadCount > 0 && (
+                <span
+                  data-testid="topbar-unread-badge"
+                  aria-label={`${unreadCount} unread notifications`}
+                  className="absolute -right-1 -top-1 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[#9fe870] px-1 py-0.2 font-mono text-[10px] font-bold leading-tight text-[#0b0d10]"
+                >
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              )}
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-72 rounded-xl border border-[#252c38] bg-[#13171e] p-3 shadow-2xl">
+              <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-xl border border-[#252c38] bg-[#13171e] p-3 shadow-2xl">
                 <div className="flex items-center justify-between border-b border-[#252c38] pb-2">
-                  <span className="text-xs font-semibold text-slate-100">
-                    System Alerts (Demo)
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-100">
+                      Notifications
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        wsStatus === 'connected'
+                          ? 'bg-[#9fe870]/15 text-[#9fe870]'
+                          : wsStatus === 'reconnecting' || wsStatus === 'connecting'
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : 'bg-[#181d26] text-slate-400'
+                      }`}
+                    >
+                      {wsStatus === 'connected'
+                        ? 'Live'
+                        : wsStatus === 'reconnecting'
+                          ? 'Syncing'
+                          : wsStatus === 'unavailable'
+                            ? 'REST'
+                            : 'Offline'}
+                    </span>
+                  </div>
                   <Link
                     to="/notifications"
                     onClick={() => setOpenMenu('none')}
@@ -193,24 +229,67 @@ export function Topbar({
                     View all
                   </Link>
                 </div>
-                <ul className="mt-2 space-y-2 text-xs">
-                  <li className="rounded-lg border border-[#252c38] bg-[#181d26] p-2">
-                    <p className="font-medium text-slate-200">
-                      Exchange Feed Disconnected
-                    </p>
-                    <p className="mt-0.5 text-slate-400">
-                      Demo mode active — no external API linked.
-                    </p>
-                  </li>
-                  <li className="rounded-lg border border-[#252c38] bg-[#181d26] p-2">
-                    <p className="font-medium text-slate-200">
-                      Risk Engine on Standby
-                    </p>
-                    <p className="mt-0.5 text-slate-400">
-                      Pre-trade guardrails awaiting simulated feed.
-                    </p>
-                  </li>
-                </ul>
+
+                {!hasBackendSession ? (
+                  <p className="mt-2 rounded-lg border border-[#252c38] bg-[#181d26] p-2.5 text-xs text-slate-400">
+                    Sign in with a backend account to view persistent alerts and real-time updates.
+                  </p>
+                ) : recentItems.length === 0 ? (
+                  <p className="mt-2 rounded-lg border border-[#252c38] bg-[#181d26] p-2.5 text-xs text-slate-400">
+                    No notifications received yet.
+                  </p>
+                ) : (
+                  <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto text-xs">
+                    {recentItems.slice(0, 5).map((item) => (
+                      <li
+                        key={item.externalUuid}
+                        className={`rounded-lg border p-2.5 ${
+                          !item.isRead
+                            ? 'border-[#9fe870]/35 bg-[#161c24]'
+                            : 'border-[#252c38] bg-[#181d26]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <Link
+                            to="/notifications"
+                            onClick={() => setOpenMenu('none')}
+                            className="font-medium text-slate-100 hover:text-[#9fe870]"
+                          >
+                            {item.title}
+                          </Link>
+                          <span
+                            className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold uppercase ${
+                              item.category === 'CRITICAL'
+                                ? 'bg-[#ef4444]/15 text-[#f87171]'
+                                : item.category === 'WARNING'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-sky-500/15 text-sky-300'
+                            }`}
+                          >
+                            {item.category}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">
+                          {item.message}
+                        </p>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                          <span className="font-mono">
+                            {formatNotificationTimestampIst(item.createdAtUtc)}
+                          </span>
+                          {!item.isRead && canManageNotifications && (
+                            <button
+                              type="button"
+                              onClick={() => void markAsRead(item.externalUuid)}
+                              className="font-medium text-[#9fe870] hover:underline"
+                            >
+                              Mark read
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
           </div>
@@ -230,7 +309,9 @@ export function Topbar({
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#202733] text-[#9fe870]">
                 <User className="h-3.5 w-3.5" />
               </span>
-              <span className="hidden sm:inline">Demo User</span>
+              <span className="hidden sm:inline">
+                {user?.displayName || user?.username || 'Demo User'}
+              </span>
               <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
             </button>
 
@@ -238,10 +319,14 @@ export function Topbar({
               <div className="absolute right-0 mt-2 w-56 rounded-xl border border-[#252c38] bg-[#13171e] p-2 shadow-2xl">
                 <div className="border-b border-[#252c38] px-2.5 py-2">
                   <p className="text-xs font-semibold text-slate-100">
-                    Demo Workspace
+                    {hasBackendSession
+                      ? user?.displayName || user?.username || 'AlgoForge Operator'
+                      : 'Demo Workspace'}
                   </p>
-                  <p className="text-[11px] text-slate-400">
-                    Local UI Sandbox • No Account
+                  <p className="truncate text-[11px] text-slate-400">
+                    {hasBackendSession
+                      ? user?.email || 'Authenticated JWT Session'
+                      : 'Offline UI Sandbox • No Backend JWT'}
                   </p>
                 </div>
                 <div className="mt-1 space-y-0.5 text-xs">
@@ -266,13 +351,14 @@ export function Topbar({
                     type="button"
                     onClick={() => {
                       setOpenMenu('none')
-                      logoutDemo()
-                      navigate('/login', { replace: true })
+                      void logout().finally(() => {
+                        navigate('/login', { replace: true })
+                      })
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[#f87171] hover:bg-[#ef4444]/10"
                   >
                     <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                    Sign Out (Demo)
+                    Sign Out
                   </button>
                 </div>
               </div>

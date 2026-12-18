@@ -31,6 +31,8 @@ import com.algoforge.repository.PortfolioRepository;
 import com.algoforge.service.audit.SecurityAuditService;
 import com.algoforge.service.execution.paper.PaperPositionService.PositionFillOutcome;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperOrderFillResponse;
+import com.algoforge.service.notification.NotificationService;
+import com.algoforge.service.notification.dto.NotificationDtos.CreateNotificationCommand;
 import com.algoforge.service.portfolio.PortfolioLedgerService;
 import com.algoforge.service.portfolio.dto.PortfolioDtos.PostPortfolioTransactionRequest;
 import com.algoforge.enums.PortfolioTransactionEntryType;
@@ -74,6 +76,7 @@ public class PaperFillService {
     private final PortfolioLedgerService portfolioLedgerService;
     private final PaperOrderService paperOrderService;
     private final SecurityAuditService securityAuditService;
+    private final NotificationService notificationService;
     private final ObjectMapper objectMapper;
 
     public PaperFillService(
@@ -88,6 +91,7 @@ public class PaperFillService {
         PortfolioLedgerService portfolioLedgerService,
         PaperOrderService paperOrderService,
         SecurityAuditService securityAuditService,
+        NotificationService notificationService,
         ObjectMapper objectMapper
     ) {
         this.portfolioRepository = portfolioRepository;
@@ -101,6 +105,7 @@ public class PaperFillService {
         this.portfolioLedgerService = portfolioLedgerService;
         this.paperOrderService = paperOrderService;
         this.securityAuditService = securityAuditService;
+        this.notificationService = notificationService;
         this.objectMapper = objectMapper;
     }
 
@@ -219,8 +224,8 @@ public class PaperFillService {
 
         // Post simulated FEE cleanly to PortfolioLedgerService + PaperTransactionEntity + FeeRecordEntity
         String currency = portfolio.getReportingCurrency();
-        portfolioLedgerService.postTransaction(
-            portfolio.getExternalUuid(),
+        portfolioLedgerService.postTransactionForLockedPortfolio(
+            portfolio,
             new PostPortfolioTransactionRequest(
                 AccountScope.PAPER,
                 PaperTradingSupport.truncate("ptran-fee:" + scopedFillLedgerKey, 128),
@@ -291,6 +296,35 @@ public class PaperFillService {
             ),
             sourceIp, corrId
         );
+
+        if (order.getStatus() == OrderStatus.FILLED) {
+            notificationService.createNotification(new CreateNotificationCommand(
+                portfolio.getUser().getId(),
+                "PAPER_FILL",
+                null,
+                "PAPER",
+                null,
+                null,
+                null,
+                Map.of(
+                    "portfolioUuid", portfolio.getExternalUuid().toString(),
+                    "sessionUuid", session.getExternalUuid().toString(),
+                    "orderUuid", order.getExternalUuid().toString(),
+                    "fillUuid", fill.getExternalUuid().toString(),
+                    "symbol", order.getInstrument().getSymbol(),
+                    "direction", order.getDirection().name(),
+                    "filledQty", order.getFilledQuantity().toPlainString(),
+                    "avgFillPrice", order.getSimulatedAvgFillPrice().toPlainString()
+                ),
+                "paper-order-filled:" + order.getExternalUuid(),
+                corrId,
+                null,
+                null,
+                session.getExternalUuid(),
+                order.getExternalUuid(),
+                null
+            ));
+        }
 
         return PaperTradingSupport.toFillResponse(fill);
     }

@@ -48,5 +48,9 @@ public interface EmergencyStopEventRepository extends JpaRepository<EmergencySto
         Pageable pageable
     );
 
+    boolean existsByPortfolio_IdAndIsActiveTrue(Long portfolioId);
+
+    boolean existsByIsActiveTrueAndScopeIn(Collection<EmergencyStopScope> scopes);
+
     Page<EmergencyStopEventEntity> findAllByOrderByTriggeredAtUtcDescIdDesc(Pageable pageable);
 }

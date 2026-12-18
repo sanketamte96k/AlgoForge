@@ -1,3 +1,4 @@
+import { Info } from 'lucide-react'
 import { useId } from 'react'
 import {
   Area,
@@ -16,30 +17,45 @@ import {
   CHART_MARGIN_DEFAULT,
   CHART_TOOLTIP_STYLE,
   CHART_ZERO_LINE_COLOR,
-  formatUsdAxisTick,
+  formatInrAxisTick,
 } from '../utils/chartTheme'
-import { formatCurrency } from '../utils/formatters'
+import { formatCurrencyAmount } from '../utils/formatters'
 
-interface NetPnlPoint {
+export interface NetPnlPoint {
   date: string
   netPnl: number
 }
 
 interface NetPnlChartProps {
   data: NetPnlPoint[]
+  currency?: string
   strokeColor?: string
   heightClassName?: string
   tooltipLabel?: string
+  emptyMessage?: string
 }
 
 export function NetPnlChart({
   data,
+  currency = 'INR',
   strokeColor = '#9fe870',
   heightClassName = 'h-80',
-  tooltipLabel = 'Net P&L (Demo)',
+  tooltipLabel = 'Net P&L',
+  emptyMessage = 'Insufficient Net P&L history — no daily trading settlements recorded yet.',
 }: NetPnlChartProps) {
   const rawId = useId()
   const gradientId = `net-pnl-fill-${rawId.replaceAll(':', '')}`
+
+  if (data.length === 0) {
+    return (
+      <div
+        className={`flex ${heightClassName} w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#252c38] bg-[#0b0d10]/60 px-6 text-center text-xs text-slate-400`}
+      >
+        <Info className="h-4 w-4 text-slate-500" aria-hidden="true" />
+        <p className="max-w-md">{emptyMessage}</p>
+      </div>
+    )
+  }
 
   return (
     <div className={`${heightClassName} w-full`}>
@@ -65,18 +81,21 @@ export function NetPnlChart({
             minTickGap={24}
           />
           <YAxis
-            width={58}
+            width={68}
             stroke={CHART_AXIS_COLOR}
             fontSize={11}
             tickLine={false}
             axisLine={false}
-            tickFormatter={formatUsdAxisTick}
+            tickFormatter={formatInrAxisTick}
           />
           <ReferenceLine y={0} stroke={CHART_ZERO_LINE_COLOR} strokeDasharray="2 2" />
           <Tooltip
             cursor={CHART_CURSOR_LINE}
             contentStyle={CHART_TOOLTIP_STYLE}
-            formatter={(val) => [formatCurrency(Number(val), true), tooltipLabel]}
+            formatter={(val) => [
+              formatCurrencyAmount(Number(val), currency, true),
+              tooltipLabel,
+            ]}
           />
           <Area
             type="monotone"

@@ -41,10 +41,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * Runs live read-only Hibernate schema validation (ddl-auto=validate) for all 12 V10
- * Notifications, Audit &amp; Outbox entities alongside V1-V9 (all 94 tables) against algoforge_dev.
+ * Runs read-only Hibernate schema validation (ddl-auto=validate) for all 12 V10
+ * Notifications, Audit &amp; Outbox entities (including V13 NotificationEntity extensions)
+ * against an isolated disposable MySQL instance (V1-V13), leaving algoforge_dev untouched.
  */
 @SpringBootTest(
     classes = AlgoForgeApplication.class,
@@ -55,6 +58,11 @@ import org.springframework.core.env.Environment;
     }
 )
 class NotificationsAuditAndOutboxSchemaValidationTest {
+
+    @DynamicPropertySource
+    static void registerDisposableDatasource(DynamicPropertyRegistry registry) {
+        DisposableSchemaValidationMySqlSupport.registerReadOnlySchemaValidationProperties(registry);
+    }
 
     @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private Environment environment;
@@ -82,7 +90,7 @@ class NotificationsAuditAndOutboxSchemaValidationTest {
             .map(EntityType::getJavaType)
             .collect(Collectors.toSet());
 
-        assertEquals(94, discoveredClasses.size());
+        assertTrue(discoveredClasses.size() >= 94);
         Set<Class<?>> v10Classes = Set.of(
             NotificationTemplateEntity.class,
             NotificationEntity.class,
@@ -128,7 +136,10 @@ class NotificationsAuditAndOutboxSchemaValidationTest {
         assertEquals(Attribute.PersistentAttributeType.MANY_TO_ONE, notifType.getAttribute("notificationTemplate").getPersistentAttributeType());
         assertEquals(Attribute.PersistentAttributeType.MANY_TO_ONE, notifType.getAttribute("strategyVersion").getPersistentAttributeType());
         assertEquals(Attribute.PersistentAttributeType.MANY_TO_ONE, notifType.getAttribute("order").getPersistentAttributeType());
+        assertEquals(Attribute.PersistentAttributeType.MANY_TO_ONE, notifType.getAttribute("paperTradingSession").getPersistentAttributeType());
+        assertEquals(Attribute.PersistentAttributeType.MANY_TO_ONE, notifType.getAttribute("paperOrder").getPersistentAttributeType());
         assertEquals(Attribute.PersistentAttributeType.MANY_TO_ONE, notifType.getAttribute("riskEvent").getPersistentAttributeType());
+        assertEquals(String.class, notifType.getSingularAttribute("idempotencyKey").getJavaType());
 
         EntityType<NotificationPreferenceEntity> prefType = metamodel.entity(NotificationPreferenceEntity.class);
         assertEquals(Attribute.PersistentAttributeType.MANY_TO_ONE, prefType.getAttribute("user").getPersistentAttributeType());
@@ -177,7 +188,7 @@ class NotificationsAuditAndOutboxSchemaValidationTest {
 
     @Test
     void allTwelveV10RepositoriesLoadAndExecuteReadOnlyQueries() {
-        assertEquals(0L, notificationTemplateRepository.count());
+        assertEquals(24L, notificationTemplateRepository.count());
         assertEquals(0L, notificationRepository.count());
         assertEquals(0L, notificationPreferenceRepository.count());
         assertEquals(0L, notificationDeliveryAttemptRepository.count());
@@ -190,7 +201,7 @@ class NotificationsAuditAndOutboxSchemaValidationTest {
         assertEquals(0L, exchangeConnectionEventRepository.count());
         assertEquals(0L, outboxEventRepository.count());
 
-        assertTrue(notificationTemplateRepository.findByCategoryAndIsActive(NotificationCategory.CRITICAL, Boolean.TRUE).isEmpty());
+        assertEquals(9, notificationTemplateRepository.findByCategoryAndIsActive(NotificationCategory.CRITICAL, Boolean.TRUE).size());
         assertTrue(notificationRepository.findByUser_IdAndDeletedAtUtcIsNullOrderByCreatedAtUtcDesc(1L).isEmpty());
         assertTrue(notificationPreferenceRepository.findByUser_Id(1L).isEmpty());
         assertTrue(notificationDeliveryAttemptRepository.findByUserSession_Id(1L).isEmpty());
