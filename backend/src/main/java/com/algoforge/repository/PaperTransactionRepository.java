@@ -87,5 +87,10 @@ public interface PaperTransactionRepository extends JpaRepository<PaperTransacti
 
     boolean existsByPortfolio_Id(Long portfolioId);
 
+    long countByPortfolio_Id(Long portfolioId);
+
+    @Query("SELECT COALESCE(MAX(pt.id), 0) FROM PaperTransactionEntity pt WHERE pt.portfolio.id = :portfolioId")
+    long findMaxIdByPortfolio(@Param("portfolioId") Long portfolioId);
+
     boolean existsByPortfolio_IdAndOccurredAtUtcAfter(Long portfolioId, Instant afterUtc);
 }

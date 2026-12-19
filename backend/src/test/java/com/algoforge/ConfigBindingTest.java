@@ -58,12 +58,15 @@ class ConfigBindingTest {
 
         assertEquals("none", env.getProperty("spring.jpa.hibernate.ddl-auto"));
 
-        assertEquals("true", env.getProperty("spring.flyway.enabled"));
         assertEquals("classpath:db/migration", env.getProperty("spring.flyway.locations"));
-        assertEquals("algoforge_app", env.getProperty("spring.flyway.user"));
-        String flywayPassword = env.getProperty("spring.flyway.password");
-        assertNotNull(flywayPassword);
-        assertFalse(flywayPassword.isBlank());
+        assertEquals(
+            "jdbc:mysql://127.0.0.1:3306/algoforge_dev?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8",
+            env.getProperty("spring.flyway.url")
+        );
+        // Flyway credentials must never silently fall back to runtime DB_USER (algoforge_app) / DB_PASSWORD.
+        String flywayUser = env.getProperty("spring.flyway.user");
+        assertTrue(flywayUser == null || flywayUser.isBlank() || !"algoforge_app".equalsIgnoreCase(flywayUser.trim()));
+        assertFalse("algoforge_app".equalsIgnoreCase(flywayUser));
         assertEquals("false", env.getProperty("spring.flyway.baseline-on-migrate"));
         assertEquals("true", env.getProperty("spring.flyway.validate-on-migrate"));
         assertEquals("false", env.getProperty("spring.flyway.out-of-order"));

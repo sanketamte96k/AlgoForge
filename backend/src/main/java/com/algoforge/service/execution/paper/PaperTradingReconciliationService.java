@@ -51,6 +51,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -147,9 +149,9 @@ public class PaperTradingReconciliationService {
 
     /**
      * Read-only internal helper for Phase 16.4.3.7 strategy qualification evidence collection.
-     * Never mutates ledger or paper portfolio balances.
+     * Enforces participation in the caller's active REPEATABLE_READ transaction and same DB connection.
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.MANDATORY)
     public PaperReconciliationReportResponse computeReadOnlyReconciliationForQualification(UUID portfolioUuid) {
         return computeReconcileSnapshot(portfolioUuid, null, 0L, true, true).report();
     }

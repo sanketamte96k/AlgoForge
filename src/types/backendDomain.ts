@@ -272,6 +272,59 @@ export type StrategyLifecycleState =
   | 'PAUSED'
   | 'RETIRED'
 
+export type StrategyOrigin = 'NATIVE' | 'EXTERNAL_IMPORT'
+export type StrategyCategory =
+  | 'TREND_FOLLOWING'
+  | 'TREND_PULLBACK'
+  | 'BREAKOUT'
+  | 'MEAN_REVERSION'
+  | 'MOMENTUM'
+  | 'CUSTOM'
+export type StrategyVerificationStatus =
+  | 'UNVERIFIED'
+  | 'PENDING_VERIFICATION'
+  | 'VERIFIED_REPRODUCED'
+  | 'REJECTED'
+export type ExternalSourceFormat =
+  | 'PINE_SCRIPT'
+  | 'PYTHON'
+  | 'PSEUDOCODE'
+  | 'JSON_SPEC'
+  | 'OTHER'
+export type StrategyRegistryStage =
+  | 'DRAFT'
+  | 'REGISTERED'
+  | 'BACKTESTING'
+  | 'VALIDATION'
+  | 'PAPER_TRADING'
+  | 'QUALIFICATION_REVIEW'
+  | 'QUALIFIED'
+  | 'SUSPENDED'
+  | 'REJECTED'
+  | 'ARCHIVED'
+
+export interface ExternalStrategyMetadataResponse {
+  externalUuid: string
+  providerName: string
+  sourceUrlOrRepo: string
+  originalStrategyName: string
+  originalVersion: string
+  sourceProvenance: string
+  rawSourceFormat: ExternalSourceFormat
+  rawSourceCode: string | null
+  rawSourceSha256: string | null
+  claimedReturnPct: number | string | null
+  claimedProfitFactor: number | string | null
+  claimedMaxDrawdownPct: number | string | null
+  claimedWinRatePct: number | string | null
+  claimedTimeframe: string | null
+  claimedNotes: string | null
+  claimedMetadataJson: string | null
+  claimTrustLabel: string
+  importedAtUtc: string
+  updatedAtUtc: string
+}
+
 export interface StrategyResponse {
   externalUuid: string
   ownerUuid: string
@@ -279,6 +332,17 @@ export interface StrategyResponse {
   slug: string
   name: string
   description: string | null
+  strategyOrigin?: StrategyOrigin
+  strategyCategory?: StrategyCategory
+  verificationStatus?: StrategyVerificationStatus
+  registryStage?: StrategyRegistryStage
+  liveExecutionEnabled?: boolean
+  currentVersionUuid?: string | null
+  currentVersionSemver?: string | null
+  currentVersionLifecycleState?: StrategyLifecycleState | null
+  proposedInstruments?: string[] | null
+  unsupportedProposedInstruments?: string[] | null
+  externalMetadata?: ExternalStrategyMetadataResponse | null
   archived: boolean
   archivedAtUtc: string | null
   createdAtUtc: string
@@ -304,12 +368,40 @@ export interface StrategyVersionResponse {
   specSha256: string
   dslSpecJson: string
   lifecycleState: StrategyLifecycleState
+  registryStage?: StrategyRegistryStage
+  liveExecutionEnabled?: boolean
   immutable: boolean
   lockedAtUtc: string | null
   changeSummary: string | null
   parameters: StrategyParameterResponse[]
   createdAtUtc: string
   updatedAtUtc: string
+}
+
+export interface NativeStrategyIdentityResponse {
+  category: StrategyCategory
+  defaultSlug: string
+  displayName: string
+  description: string
+  registered: boolean
+  registeredStrategyUuid: string | null
+}
+
+export interface VersionHashVerificationResponse {
+  strategyUuid: string
+  versionUuid: string
+  versionSemver: string
+  hashVerified: boolean
+  storedSpecSha256: string
+  recomputedSpecSha256: string
+  immutable: boolean
+  verifiedAtUtc: string
+}
+
+export interface LifecycleTransitionRuleResponse {
+  fromState: StrategyLifecycleState
+  allowedTargetStates: StrategyLifecycleState[]
+  liveExecutionEnabledInState: boolean
 }
 
 export interface StrategyLifecycleEventResponse {

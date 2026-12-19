@@ -162,7 +162,7 @@ class TransactionConventionTest {
         // Verify Modifying annotation is absent from every repository interface.
         var resolver = new org.springframework.core.io.support.PathMatchingResourcePatternResolver();
         var resources = resolver.getResources("classpath*:com/algoforge/repository/*.class");
-        assertEquals(105, resources.length);
+        assertEquals(106, resources.length);
         for (var resource : resources) {
             String fileName = resource.getFilename();
             String className = "com.algoforge.repository." + fileName.substring(0, fileName.length() - 6);

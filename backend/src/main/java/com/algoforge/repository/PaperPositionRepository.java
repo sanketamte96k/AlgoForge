@@ -124,5 +124,19 @@ public interface PaperPositionRepository extends JpaRepository<PaperPositionEnti
     @Query("SELECT MAX(p.updatedAtUtc) FROM PaperPositionEntity p WHERE p.portfolio.id = :portfolioId AND p.strategyVersion.id = :strategyVersionId")
     java.time.Instant findMaxUpdatedAtUtcByPortfolioAndStrategyVersion(@Param("portfolioId") Long portfolioId, @Param("strategyVersionId") Long strategyVersionId);
 
+    @Query("SELECT COALESCE(SUM(p.version), 0) FROM PaperPositionEntity p WHERE p.portfolio.id = :portfolioId AND p.strategyVersion.id = :strategyVersionId")
+    long findVersionSumByPortfolioAndStrategyVersion(@Param("portfolioId") Long portfolioId, @Param("strategyVersionId") Long strategyVersionId);
+
+    long countByPortfolio_Id(Long portfolioId);
+
+    @Query("SELECT COALESCE(MAX(p.id), 0) FROM PaperPositionEntity p WHERE p.portfolio.id = :portfolioId")
+    long findMaxIdByPortfolio(@Param("portfolioId") Long portfolioId);
+
+    @Query("SELECT MAX(p.updatedAtUtc) FROM PaperPositionEntity p WHERE p.portfolio.id = :portfolioId")
+    java.time.Instant findMaxUpdatedAtUtcByPortfolio(@Param("portfolioId") Long portfolioId);
+
+    @Query("SELECT COALESCE(SUM(p.version), 0) FROM PaperPositionEntity p WHERE p.portfolio.id = :portfolioId")
+    long findVersionSumByPortfolio(@Param("portfolioId") Long portfolioId);
+
     boolean existsByPortfolio_IdAndUpdatedAtUtcAfter(Long portfolioId, java.time.Instant afterUtc);
 }

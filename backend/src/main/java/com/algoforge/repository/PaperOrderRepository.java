@@ -106,5 +106,14 @@ public interface PaperOrderRepository extends JpaRepository<PaperOrderEntity, Lo
         Pageable pageable
     );
 
+    @Query("SELECT COUNT(po) FROM PaperOrderEntity po WHERE po.paperTradingSession.portfolio.id = :portfolioId")
+    long countByPortfolio(@Param("portfolioId") Long portfolioId);
+
+    @Query("SELECT COALESCE(MAX(po.id), 0) FROM PaperOrderEntity po WHERE po.paperTradingSession.portfolio.id = :portfolioId")
+    long findMaxIdByPortfolio(@Param("portfolioId") Long portfolioId);
+
+    @Query("SELECT COALESCE(SUM(po.version), 0) FROM PaperOrderEntity po WHERE po.paperTradingSession.portfolio.id = :portfolioId")
+    long findVersionSumByPortfolio(@Param("portfolioId") Long portfolioId);
+
     boolean existsByPaperTradingSession_Portfolio_IdAndUpdatedAtUtcAfter(Long portfolioId, java.time.Instant afterUtc);
 }

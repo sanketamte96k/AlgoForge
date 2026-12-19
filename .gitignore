@@ -29,3 +29,10 @@ dist-ssr
 !.env.example
 backend/target/
 *.jar
+
+# Python Bytecode & Test Caches
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+

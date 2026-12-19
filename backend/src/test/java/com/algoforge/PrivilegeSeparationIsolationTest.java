@@ -1,15 +1,5 @@
 package com.algoforge;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
-import com.algoforge.entity.UserEntity;
-import com.algoforge.enums.AccountStatus;
-import com.algoforge.repository.UserRepository;
-import jakarta.persistence.EntityManagerFactory;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -26,8 +16,15 @@ import java.util.List;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+
 import javax.sql.DataSource;
+
 import org.junit.jupiter.api.AfterAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,16 +36,24 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.algoforge.entity.UserEntity;
+import com.algoforge.enums.AccountStatus;
+import com.algoforge.repository.UserRepository;
+
+import jakarta.persistence.EntityManagerFactory;
+
 /**
- * Verifies exact MySQL 8.0.46 privilege separation on an isolated disposable MySQL instance:
- * - Migration user ('algoforge_migrator'@'127.0.0.1') applies V1-V11 & triggers cleanly, denied cross-DB access.
- * - Runtime user ('algoforge_app'@'127.0.0.1') passes Hibernate ddl-auto=validate and runtime CRUD,
- *   while CREATE, ALTER, DROP, INDEX, TRIGGER, GRANT, and cross-DB queries are denied with SQL access errors.
- * Never prints secrets or touches algoforge_dev.
+ * Verifies exact MySQL 8.0.46 privilege separation on an isolated disposable
+ * MySQL instance: - Migration user ('algoforge_migrator'@'127.0.0.1') applies
+ * V1-V11 & triggers cleanly, denied cross-DB access. - Runtime user
+ * ('algoforge_app'@'127.0.0.1') passes Hibernate ddl-auto=validate and runtime
+ * CRUD, while CREATE, ALTER, DROP, INDEX, TRIGGER, GRANT, and cross-DB queries
+ * are denied with SQL access errors. Never prints secrets or touches
+ * algoforge_dev.
  */
 @SpringBootTest(
-    classes = AlgoForgeApplication.class,
-    webEnvironment = SpringBootTest.WebEnvironment.MOCK
+        classes = AlgoForgeApplication.class,
+        webEnvironment = SpringBootTest.WebEnvironment.MOCK
 )
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class PrivilegeSeparationIsolationTest {
@@ -64,10 +69,14 @@ class PrivilegeSeparationIsolationTest {
     private static String disposableRuntimePassword;
     private static String disposableMigratorPassword;
 
-    @Autowired private DataSource dataSource;
-    @Autowired private EntityManagerFactory entityManagerFactory;
-    @Autowired private PlatformTransactionManager transactionManager;
-    @Autowired private UserRepository userRepository;
+    @Autowired
+    private DataSource dataSource;
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+    @Autowired
+    private UserRepository userRepository;
 
     @BeforeAll
     static void startDisposableMySqlAndConfigureAccounts() throws Exception {
@@ -87,30 +96,30 @@ class PrivilegeSeparationIsolationTest {
         ephemeralPort = allocateEphemeralPort();
 
         ProcessBuilder initPb = new ProcessBuilder(
-            mysqldExe.toString(),
-            "--no-defaults",
-            "--initialize-insecure",
-            "--basedir=" + mysqlBasedir,
-            "--datadir=" + dataDir
+                mysqldExe.toString(),
+                "--no-defaults",
+                "--initialize-insecure",
+                "--basedir=" + mysqlBasedir,
+                "--datadir=" + dataDir
         );
         initPb.redirectErrorStream(true);
         initPb.redirectOutput(logFile.toFile());
         Process initProcess = initPb.start();
         if (!initProcess.waitFor(60, TimeUnit.SECONDS) || initProcess.exitValue() != 0) {
             throw new IllegalStateException(
-                "Failed to initialize disposable MySQL data dir: " + readLogTail(logFile)
+                    "Failed to initialize disposable MySQL data dir: " + readLogTail(logFile)
             );
         }
 
         ProcessBuilder serverPb = new ProcessBuilder(
-            mysqldExe.toString(),
-            "--no-defaults",
-            "--basedir=" + mysqlBasedir,
-            "--datadir=" + dataDir,
-            "--port=" + ephemeralPort,
-            "--bind-address=127.0.0.1",
-            "--log-bin-trust-function-creators=1",
-            "--mysqlx=0"
+                mysqldExe.toString(),
+                "--no-defaults",
+                "--basedir=" + mysqlBasedir,
+                "--datadir=" + dataDir,
+                "--port=" + ephemeralPort,
+                "--bind-address=127.0.0.1",
+                "--log-bin-trust-function-creators=1",
+                "--mysqlx=0"
         );
         serverPb.redirectErrorStream(true);
         serverPb.redirectOutput(logFile.toFile());
@@ -135,7 +144,7 @@ class PrivilegeSeparationIsolationTest {
     @DynamicPropertySource
     static void overrideDatasourcesWithLeastPrivilegeAccounts(DynamicPropertyRegistry registry) {
         String runtimeUrl = "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/" + DISPOSABLE_DB
-            + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
+                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
         registry.add("spring.datasource.url", () -> runtimeUrl);
         registry.add("spring.datasource.username", () -> "algoforge_app");
         registry.add("spring.datasource.password", () -> disposableRuntimePassword);
@@ -162,8 +171,8 @@ class PrivilegeSeparationIsolationTest {
             }
         }
 
-        // All 105 JPA entities loaded & validated under restricted runtime account
-        assertEquals(105, entityManagerFactory.getMetamodel().getEntities().size());
+        // All 106 JPA entities loaded & validated under restricted runtime account (V1..V20)
+        assertEquals(106, entityManagerFactory.getMetamodel().getEntities().size());
 
         // Positive CRUD (INSERT -> SELECT -> UPDATE -> DELETE) succeeds for runtime user
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
@@ -200,8 +209,8 @@ class PrivilegeSeparationIsolationTest {
             assertPrivilegeDenied(stmt, "DROP TABLE roles");
             assertPrivilegeDenied(stmt, "CREATE INDEX idx_rogue_role ON roles (role_name)");
             assertPrivilegeDenied(
-                stmt,
-                "CREATE TRIGGER trg_rogue BEFORE INSERT ON roles FOR EACH ROW SET @x = 1"
+                    stmt,
+                    "CREATE TRIGGER trg_rogue BEFORE INSERT ON roles FOR EACH ROW SET @x = 1"
             );
             assertPrivilegeDenied(stmt, "DROP TRIGGER IF EXISTS trg_sp_before_insert_immutable");
             assertPrivilegeDenied(stmt, "GRANT SELECT ON " + DISPOSABLE_DB + ".* TO 'algoforge_app'@'127.0.0.1'");
@@ -212,18 +221,16 @@ class PrivilegeSeparationIsolationTest {
     @Test
     void migrationAccountCannotAccessUnrelatedDatabase() throws Exception {
         String migratorUrl = "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/" + DISPOSABLE_DB
-            + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC";
+                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC";
         try (
-            Connection conn = DriverManager.getConnection(migratorUrl, "algoforge_migrator", disposableMigratorPassword);
-            Statement stmt = conn.createStatement()
-        ) {
+                Connection conn = DriverManager.getConnection(migratorUrl, "algoforge_migrator", disposableMigratorPassword); Statement stmt = conn.createStatement()) {
             try (var rs = stmt.executeQuery("SELECT CURRENT_USER()")) {
                 assertTrue(rs.next());
                 assertEquals("algoforge_migrator@127.0.0.1", rs.getString(1));
             }
             try (var rs = stmt.executeQuery("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1")) {
                 assertTrue(rs.next());
-                assertEquals(19, rs.getInt(1));
+                assertEquals(20, rs.getInt(1));
             }
             assertPrivilegeDenied(stmt, "SELECT * FROM " + UNRELATED_DB + ".sentinel");
         }
@@ -232,8 +239,8 @@ class PrivilegeSeparationIsolationTest {
     private static void assertPrivilegeDenied(Statement stmt, String sql) {
         SQLException ex = assertThrows(SQLException.class, () -> stmt.execute(sql));
         assertTrue(
-            ex.getErrorCode() == 1142 || ex.getErrorCode() == 1044 || ex.getErrorCode() == 1227,
-            "Expected MySQL privilege denial error code (1142/1044/1227) but got "
+                ex.getErrorCode() == 1142 || ex.getErrorCode() == 1044 || ex.getErrorCode() == 1227,
+                "Expected MySQL privilege denial error code (1142/1044/1227) but got "
                 + ex.getErrorCode() + ": " + ex.getMessage()
         );
     }
@@ -247,9 +254,7 @@ class PrivilegeSeparationIsolationTest {
                 throw new IllegalStateException("Disposable mysqld exited prematurely: " + readLogTail(logFile));
             }
             try (
-                Connection conn = DriverManager.getConnection(adminUrl, "root", "");
-                Statement stmt = conn.createStatement()
-            ) {
+                    Connection conn = DriverManager.getConnection(adminUrl, "root", ""); Statement stmt = conn.createStatement()) {
                 stmt.execute("CREATE DATABASE IF NOT EXISTS " + DISPOSABLE_DB + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
                 stmt.execute("CREATE DATABASE IF NOT EXISTS " + UNRELATED_DB + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
                 stmt.execute("CREATE TABLE " + UNRELATED_DB + ".sentinel (id INT PRIMARY KEY)");
@@ -257,7 +262,7 @@ class PrivilegeSeparationIsolationTest {
 
                 stmt.execute("CREATE USER 'algoforge_migrator'@'127.0.0.1' IDENTIFIED BY '" + disposableMigratorPassword + "'");
                 stmt.execute(
-                    "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, "
+                        "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, "
                         + "CREATE VIEW, SHOW VIEW, TRIGGER ON " + DISPOSABLE_DB + ".* TO 'algoforge_migrator'@'127.0.0.1'"
                 );
 
@@ -273,7 +278,7 @@ class PrivilegeSeparationIsolationTest {
             }
         }
         throw new IllegalStateException(
-            "Disposable MySQL failed to become ready on port " + port + ": " + readLogTail(logFile), lastError
+                "Disposable MySQL failed to become ready on port " + port + ": " + readLogTail(logFile), lastError
         );
     }
 
@@ -309,29 +314,27 @@ class PrivilegeSeparationIsolationTest {
         Process proc = mysqldProcess;
         if (proc != null && proc.isAlive()) {
             try (
-                Connection conn = DriverManager.getConnection(
-                    "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/?useSSL=false&allowPublicKeyRetrieval=true",
-                    "root",
-                    ""
-                );
-                Statement stmt = conn.createStatement()
-            ) {
-                stmt.execute("SHUTDOWN");
-            } catch (Exception ignored) {
-                // Fall back to process termination
-            }
-            try {
-                if (!proc.waitFor(10, TimeUnit.SECONDS)) {
-                    proc.destroy();
-                    if (!proc.waitFor(5, TimeUnit.SECONDS)) {
-                        proc.destroyForcibly();
-                        proc.waitFor(5, TimeUnit.SECONDS);
+                    Connection conn = DriverManager.getConnection(
+                            "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/?useSSL=false&allowPublicKeyRetrieval=true",
+                            "root",
+                            ""
+                    ); Statement stmt = conn.createStatement()) {
+                        stmt.execute("SHUTDOWN");
+                    } catch (Exception ignored) {
+                        // Fall back to process termination
                     }
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                proc.destroyForcibly();
-            }
+                    try {
+                        if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+                            proc.destroy();
+                            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                                proc.destroyForcibly();
+                                proc.waitFor(5, TimeUnit.SECONDS);
+                            }
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        proc.destroyForcibly();
+                    }
         }
         Path root = tempRoot;
         if (root != null && Files.exists(root)) {

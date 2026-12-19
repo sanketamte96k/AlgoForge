@@ -4,7 +4,10 @@ import com.algoforge.common.api.ApiResponse;
 import com.algoforge.common.api.PagedData;
 import com.algoforge.common.mapping.MappingSupport;
 import com.algoforge.common.validation.ValidUuid;
+import com.algoforge.enums.StrategyCategory;
 import com.algoforge.enums.StrategyLifecycleState;
+import com.algoforge.enums.StrategyOrigin;
+import com.algoforge.enums.StrategyVerificationStatus;
 import com.algoforge.service.identity.AuthenticatedUserPrincipal;
 import com.algoforge.service.identity.RbacConstants;
 import com.algoforge.service.strategy.StrategyLifecycleService;
@@ -14,6 +17,8 @@ import com.algoforge.service.strategy.dto.StrategyDtos.ApproveLiveStrategyReques
 import com.algoforge.service.strategy.dto.StrategyDtos.ArchiveStrategyRequest;
 import com.algoforge.service.strategy.dto.StrategyDtos.CreateStrategyRequest;
 import com.algoforge.service.strategy.dto.StrategyDtos.CreateStrategyVersionRequest;
+import com.algoforge.service.strategy.dto.StrategyDtos.LifecycleTransitionRuleResponse;
+import com.algoforge.service.strategy.dto.StrategyDtos.NativeStrategyIdentityResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.StrategyLifecycleEventResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.StrategyParameterResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.StrategyResponse;
@@ -21,6 +26,7 @@ import com.algoforge.service.strategy.dto.StrategyDtos.StrategyVersionResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.TransitionLifecycleRequest;
 import com.algoforge.service.strategy.dto.StrategyDtos.UpdateStrategyMetadataRequest;
 import com.algoforge.service.strategy.dto.StrategyDtos.UpsertStrategyParametersRequest;
+import com.algoforge.service.strategy.dto.StrategyDtos.VersionHashVerificationResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -87,15 +93,61 @@ public class StrategyController {
         @RequestParam(defaultValue = "0") int page,
         @RequestParam(defaultValue = "20") int size,
         @RequestParam(defaultValue = "false") boolean includeArchived,
+        @RequestParam(required = false) StrategyOrigin origin,
+        @RequestParam(required = false) StrategyCategory category,
+        @RequestParam(required = false) StrategyVerificationStatus verificationStatus,
+        @RequestParam(required = false) StrategyLifecycleState lifecycleState,
+        @RequestParam(required = false) String search,
         HttpServletRequest httpRequest
     ) {
-        PagedData<StrategyResponse> result = strategyService.listStrategies(
+        PagedData<StrategyResponse> result = strategyService.listStrategiesFiltered(
             principal.userId(),
             hasAuditRead(principal),
             includeArchived,
+            origin,
+            category,
+            verificationStatus,
+            lifecycleState,
+            search,
             boundedPageable(page, size)
         );
         return ResponseEntity.ok(ApiResponse.ok(result, httpRequest.getHeader("X-Correlation-Id")));
+    }
+
+    @GetMapping("/native-identities")
+    @PreAuthorize("hasAuthority('STRATEGY_READ')")
+    public ResponseEntity<ApiResponse<List<NativeStrategyIdentityResponse>>> listNativeIdentities(
+        @AuthenticationPrincipal AuthenticatedUserPrincipal principal,
+        HttpServletRequest httpRequest
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(
+            strategyService.listNativeIdentities(principal.userId()),
+            httpRequest.getHeader("X-Correlation-Id")
+        ));
+    }
+
+    @PostMapping("/native-identities/bootstrap")
+    @PreAuthorize("hasAuthority('STRATEGY_WRITE')")
+    public ResponseEntity<ApiResponse<List<StrategyResponse>>> bootstrapNativeIdentities(
+        @AuthenticationPrincipal AuthenticatedUserPrincipal principal,
+        HttpServletRequest httpRequest
+    ) {
+        String correlationId = httpRequest.getHeader("X-Correlation-Id");
+        return ResponseEntity.ok(ApiResponse.ok(
+            strategyService.bootstrapNativeIdentities(principal.userId(), resolveClientIp(httpRequest), correlationId),
+            correlationId
+        ));
+    }
+
+    @GetMapping("/lifecycle/transitions")
+    @PreAuthorize("hasAuthority('STRATEGY_READ')")
+    public ResponseEntity<ApiResponse<List<LifecycleTransitionRuleResponse>>> listLifecycleTransitionRules(
+        HttpServletRequest httpRequest
+    ) {
+        return ResponseEntity.ok(ApiResponse.ok(
+            strategyLifecycleService.listTransitionRules(),
+            httpRequest.getHeader("X-Correlation-Id")
+        ));
     }
 
     @GetMapping("/{strategyUuid}")
@@ -229,6 +281,28 @@ public class StrategyController {
             correlationId
         );
         return ResponseEntity.ok(ApiResponse.ok(locked, correlationId));
+    }
+
+    @PostMapping("/{strategyUuid}/versions/{versionUuid}/verify-hash")
+    @PreAuthorize("hasAuthority('STRATEGY_READ')")
+    public ResponseEntity<ApiResponse<VersionHashVerificationResponse>> verifyVersionHash(
+        @PathVariable @ValidUuid String strategyUuid,
+        @PathVariable @ValidUuid String versionUuid,
+        @AuthenticationPrincipal AuthenticatedUserPrincipal principal,
+        HttpServletRequest httpRequest
+    ) {
+        UUID sUuid = MappingSupport.parseUuid(strategyUuid, "strategyUuid");
+        UUID vUuid = MappingSupport.parseUuid(versionUuid, "versionUuid");
+        String correlationId = httpRequest.getHeader("X-Correlation-Id");
+        VersionHashVerificationResponse verification = strategyVersionService.verifyVersionHash(
+            sUuid,
+            vUuid,
+            principal.userId(),
+            hasAuditRead(principal),
+            resolveClientIp(httpRequest),
+            correlationId
+        );
+        return ResponseEntity.ok(ApiResponse.ok(verification, correlationId));
     }
 
     @GetMapping("/{strategyUuid}/versions/{versionUuid}/parameters")

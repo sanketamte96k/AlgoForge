@@ -7,6 +7,7 @@ import com.algoforge.common.exception.ResourceNotFoundException;
 import com.algoforge.common.exception.UnauthorizedOperationException;
 import com.algoforge.common.mapping.MappingSupport;
 import com.algoforge.common.persistence.UuidV7Generator;
+import com.algoforge.entity.PaperOperationEvidenceEntity;
 import com.algoforge.entity.PortfolioBalanceEntity;
 import com.algoforge.entity.PortfolioEntity;
 import com.algoforge.entity.PortfolioTransactionEntity;
@@ -17,6 +18,7 @@ import com.algoforge.enums.PortfolioTransactionEntryType;
 import com.algoforge.enums.ReversiblePortfolioEntryType;
 import com.algoforge.enums.SecurityEventOutcome;
 import com.algoforge.enums.SecurityEventSeverity;
+import com.algoforge.repository.PaperOperationEvidenceRepository;
 import com.algoforge.repository.PortfolioBalanceRepository;
 import com.algoforge.repository.PortfolioRepository;
 import com.algoforge.repository.PortfolioTransactionRepository;
@@ -30,10 +32,17 @@ import com.algoforge.service.portfolio.dto.PortfolioDtos.PostPortfolioTransactio
 import com.algoforge.service.portfolio.dto.PortfolioDtos.ReversePortfolioTransactionRequest;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -42,11 +51,13 @@ import java.util.stream.Collectors;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Append-only portfolio ledger, balance, F-04 reconciliation-cursor, and Option A reversal
@@ -56,28 +67,42 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class PortfolioLedgerService {
 
+    public static final String EVIDENCE_PAPER_INITIAL_CAPITAL = "PAPER_INITIAL_CAPITAL";
+    public static final String EVIDENCE_PAPER_INITIAL_CAPITAL_CONFLICT = "PAPER_INITIAL_CAPITAL_CONFLICT";
     private static final int MAX_PAGE_SIZE = 100;
+    private static final int LEDGER_SCAN_BATCH = 200;
+    private static final Set<String> ALLOWED_INITIAL_CAPITAL_REF_TYPES = Set.of(
+        "MANUAL_ADJUSTMENT",
+        "PAPER_TRADING_SESSION",
+        "INITIAL_CAPITAL"
+    );
 
     private final PortfolioRepository portfolioRepository;
     private final PortfolioBalanceRepository portfolioBalanceRepository;
     private final PortfolioTransactionRepository portfolioTransactionRepository;
+    private final PaperOperationEvidenceRepository paperOperationEvidenceRepository;
     private final UserRepository userRepository;
     private final SecurityAuditService securityAuditService;
+    private final ObjectMapper objectMapper;
     private final Clock utcClock;
 
     public PortfolioLedgerService(
         PortfolioRepository portfolioRepository,
         PortfolioBalanceRepository portfolioBalanceRepository,
         PortfolioTransactionRepository portfolioTransactionRepository,
+        PaperOperationEvidenceRepository paperOperationEvidenceRepository,
         UserRepository userRepository,
         SecurityAuditService securityAuditService,
+        ObjectMapper objectMapper,
         Clock utcClock
     ) {
         this.portfolioRepository = portfolioRepository;
         this.portfolioBalanceRepository = portfolioBalanceRepository;
         this.portfolioTransactionRepository = portfolioTransactionRepository;
+        this.paperOperationEvidenceRepository = paperOperationEvidenceRepository;
         this.userRepository = userRepository;
         this.securityAuditService = securityAuditService;
+        this.objectMapper = objectMapper;
         this.utcClock = utcClock;
     }
 
@@ -276,6 +301,19 @@ public class PortfolioLedgerService {
             );
         }
 
+        BigDecimal priorCash = balance.getCashBalance();
+        boolean trackPaperInrDeposit = portfolio.getAccountScope() == AccountScope.PAPER
+            && "INR".equalsIgnoreCase(portfolio.getReportingCurrency())
+            && "INR".equalsIgnoreCase(currency)
+            && request.entryType() == PortfolioTransactionEntryType.DEPOSIT;
+        LedgerHistorySummary priorHistory = trackPaperInrDeposit
+            ? summarizePortfolioLedgerHistory(portfolio.getId())
+            : null;
+        boolean hasExistingInitMarker = trackPaperInrDeposit && !paperOperationEvidenceRepository
+            .findByPortfolio_IdAndEvidenceCategoryAndIdGreaterThanOrderByIdAsc(
+                portfolio.getId(), EVIDENCE_PAPER_INITIAL_CAPITAL, 0L, PageRequest.of(0, 1)
+            ).getContent().isEmpty();
+
         boolean countsPnl = PortfolioAccountingSupport.countsTowardTradingPnl(request.entryType(), null);
         BigDecimal newCash = balance.getCashBalance().add(signedAmount);
         BigDecimal newLocked = balance.getLockedMargin().add(marginDelta);
@@ -288,8 +326,9 @@ public class PortfolioLedgerService {
         BigDecimal newEquity = newCash.add(balance.getUnrealizedGrossPnlCurrent());
 
         String safeCorr = PortfolioAccountingSupport.resolveCorrelationId(correlationId);
+        Instant serverRecordedAtUtc = utcClock.instant();
         Instant occurredAt = request.occurredAtUtc() == null
-            ? utcClock.instant()
+            ? serverRecordedAtUtc
             : MappingSupport.preserveUtc(request.occurredAtUtc());
 
         BigDecimal fxRate = request.fxRateToReporting() == null
@@ -321,6 +360,12 @@ public class PortfolioLedgerService {
         tx.setReferenceEntityId(request.referenceEntityId());
         tx.setOccurredAtUtc(occurredAt);
         PortfolioTransactionEntity savedTx = portfolioTransactionRepository.saveAndFlush(tx);
+
+        if (trackPaperInrDeposit) {
+            recordAuthoritativeInitialCapitalMarkerIfApplicable(
+                portfolio, savedTx, priorCash, priorHistory, hasExistingInitMarker, serverRecordedAtUtc, safeCorr
+            );
+        }
 
         // F-04 Atomic cursor + balance maintenance in same transaction
         balance.setCashBalance(newCash.setScale(8, RoundingMode.UNNECESSARY));
@@ -655,5 +700,197 @@ public class PortfolioLedgerService {
                 "Operation would cause negative available balance."
             );
         }
+    }
+
+    private void recordAuthoritativeInitialCapitalMarkerIfApplicable(
+        PortfolioEntity portfolio,
+        PortfolioTransactionEntity savedTx,
+        BigDecimal priorCash,
+        LedgerHistorySummary priorHistory,
+        boolean hasExistingInitMarker,
+        Instant serverRecordedAtUtc,
+        String correlationId
+    ) {
+        if (isTransferOrUnrelatedInitialDeposit(savedTx)) {
+            return;
+        }
+        String idemp = savedTx.getIdempotencyKey() == null ? "" : savedTx.getIdempotencyKey().trim();
+        boolean isExplicitInitRequest = "INITIAL_CAPITAL".equalsIgnoreCase(savedTx.getReferenceEntityType())
+            || idemp.toLowerCase(Locale.ROOT).startsWith("paper-init-");
+
+        if (!hasExistingInitMarker && !priorHistory.hasUnreversedTx() && priorCash.compareTo(BigDecimal.ZERO) == 0) {
+            persistCapitalEvidence(
+                portfolio,
+                EVIDENCE_PAPER_INITIAL_CAPITAL,
+                savedTx,
+                serverRecordedAtUtc,
+                correlationId,
+                Map.ofEntries(
+                    Map.entry("portfolioUuid", portfolio.getExternalUuid().toString()),
+                    Map.entry("txId", savedTx.getId()),
+                    Map.entry("txUuid", savedTx.getExternalUuid().toString()),
+                    Map.entry("idempotencyKey", idemp),
+                    Map.entry("settlementCurrency", savedTx.getSettlementCurrency()),
+                    Map.entry("initialAmount", savedTx.getSignedAmountSettlement().toPlainString()),
+                    Map.entry("cashBalanceAfter", savedTx.getCashBalanceAfter().toPlainString()),
+                    Map.entry("serverRecordedAtUtc", serverRecordedAtUtc.toString()),
+                    Map.entry("uuidV7EpochMs", extractUuidV7EpochMs(savedTx.getExternalUuid())),
+                    Map.entry("clientOccurredAtUtc", savedTx.getOccurredAtUtc().toString()),
+                    Map.entry("serverLedgerSequence", priorHistory.totalTxCount() + 1L)
+                )
+            );
+            return;
+        }
+
+        if ((isExplicitInitRequest && (hasExistingInitMarker || priorHistory.hasUnreversedTx()))
+            || (hasExistingInitMarker && !priorHistory.hasUnreversedTradingTx())) {
+            persistCapitalEvidence(
+                portfolio,
+                EVIDENCE_PAPER_INITIAL_CAPITAL_CONFLICT,
+                savedTx,
+                serverRecordedAtUtc,
+                correlationId,
+                Map.of(
+                    "portfolioUuid", portfolio.getExternalUuid().toString(),
+                    "txId", savedTx.getId(),
+                    "txUuid", savedTx.getExternalUuid().toString(),
+                    "idempotencyKey", idemp,
+                    "amount", savedTx.getSignedAmountSettlement().toPlainString(),
+                    "hasExistingInitMarker", hasExistingInitMarker,
+                    "hasUnreversedTradingTx", priorHistory.hasUnreversedTradingTx(),
+                    "serverRecordedAtUtc", serverRecordedAtUtc.toString()
+                )
+            );
+        }
+    }
+
+    private void persistCapitalEvidence(
+        PortfolioEntity portfolio,
+        String category,
+        PortfolioTransactionEntity savedTx,
+        Instant serverRecordedAtUtc,
+        String correlationId,
+        Map<String, Object> payload
+    ) {
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(normalizeJsonValue(payload));
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to serialize canonical capital initialization evidence.", ex);
+        }
+        String sha256 = sha256Hex(json);
+
+        PaperOperationEvidenceEntity ev = new PaperOperationEvidenceEntity();
+        ev.setExternalUuid(UuidV7Generator.generate());
+        ev.setCorrelationId(correlationId);
+        ev.setPortfolio(portfolio);
+        ev.setEvidenceCategory(category);
+        ev.setSourceRef(savedTx.getExternalUuid().toString());
+        ev.setEventTimeUtc(serverRecordedAtUtc);
+        ev.setPayloadJson(json);
+        ev.setPayloadSha256(sha256);
+        paperOperationEvidenceRepository.saveAndFlush(ev);
+    }
+
+    private LedgerHistorySummary summarizePortfolioLedgerHistory(Long portfolioId) {
+        long totalTxCount = 0L;
+        Set<Long> reversedTxIds = new LinkedHashSet<>();
+        boolean hasUnreversedNonReversal = false;
+        boolean hasUnreversedTradingTx = false;
+        long afterId = 0L;
+        java.util.List<PortfolioTransactionEntity> nonReversalTxs = new java.util.ArrayList<>();
+        while (true) {
+            Slice<PortfolioTransactionEntity> slice = portfolioTransactionRepository
+                .findByPortfolio_IdAndIdGreaterThanOrderByIdAsc(portfolioId, afterId, PageRequest.of(0, LEDGER_SCAN_BATCH));
+            List<PortfolioTransactionEntity> batch = slice.getContent();
+            if (batch.isEmpty()) {
+                break;
+            }
+            for (PortfolioTransactionEntity t : batch) {
+                totalTxCount++;
+                if (t.getEntryType() == PortfolioTransactionEntryType.CORRECTION_REVERSAL && t.getReversalOfTx() != null) {
+                    reversedTxIds.add(t.getReversalOfTx().getId());
+                } else {
+                    nonReversalTxs.add(t);
+                }
+                afterId = t.getId();
+            }
+            if (!slice.hasNext()) {
+                break;
+            }
+        }
+        for (PortfolioTransactionEntity t : nonReversalTxs) {
+            if (reversedTxIds.contains(t.getId())) {
+                continue;
+            }
+            hasUnreversedNonReversal = true;
+            PortfolioTransactionEntryType type = t.getEntryType();
+            if (type == PortfolioTransactionEntryType.MARGIN_LOCK
+                || type == PortfolioTransactionEntryType.MARGIN_RELEASE
+                || type == PortfolioTransactionEntryType.REALIZED_GROSS_PNL
+                || type == PortfolioTransactionEntryType.FEE
+                || type == PortfolioTransactionEntryType.FUNDING) {
+                hasUnreversedTradingTx = true;
+            }
+        }
+        return new LedgerHistorySummary(totalTxCount, hasUnreversedNonReversal, hasUnreversedTradingTx);
+    }
+
+    private static boolean isTransferOrUnrelatedInitialDeposit(PortfolioTransactionEntity tx) {
+        String refType = tx.getReferenceEntityType();
+        if (refType != null && !refType.isBlank()) {
+            String upper = refType.trim().toUpperCase(Locale.ROOT);
+            if (!ALLOWED_INITIAL_CAPITAL_REF_TYPES.contains(upper)) {
+                return true;
+            }
+        }
+        String idemp = tx.getIdempotencyKey();
+        if (idemp != null) {
+            String lower = idemp.trim().toLowerCase(Locale.ROOT);
+            if (lower.startsWith("transfer:")
+                || lower.startsWith("internal-transfer:")
+                || lower.contains("-transfer-")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static Object normalizeJsonValue(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                sorted.put(String.valueOf(entry.getKey()), normalizeJsonValue(entry.getValue()));
+            }
+            return sorted;
+        }
+        if (value instanceof java.util.Collection<?> list) {
+            java.util.ArrayList<Object> normalized = new java.util.ArrayList<>(list.size());
+            for (Object item : list) {
+                normalized.add(normalizeJsonValue(item));
+            }
+            return normalized;
+        }
+        return value;
+    }
+
+    private static long extractUuidV7EpochMs(UUID uuid) {
+        return (uuid.getMostSignificantBits() >>> 16) & 0xFFFFFFFFFFFFL;
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable.", ex);
+        }
+    }
+
+    private record LedgerHistorySummary(
+        long totalTxCount,
+        boolean hasUnreversedTx,
+        boolean hasUnreversedTradingTx
+    ) {
     }
 }

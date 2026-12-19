@@ -10,6 +10,7 @@ import com.algoforge.entity.BacktestMetricsEntity;
 import com.algoforge.entity.BacktestRiskEventEntity;
 import com.algoforge.entity.BacktestRunEntity;
 import com.algoforge.entity.OutOfSampleResultEntity;
+import com.algoforge.entity.PaperOperationEvidenceEntity;
 import com.algoforge.entity.PaperPositionEntity;
 import com.algoforge.entity.PaperTradingSessionEntity;
 import com.algoforge.entity.PortfolioEntity;
@@ -37,6 +38,7 @@ import com.algoforge.enums.QualificationStatus;
 import com.algoforge.enums.RiskEventSeverity;
 import com.algoforge.enums.SecurityEventOutcome;
 import com.algoforge.enums.SecurityEventSeverity;
+import com.algoforge.enums.StrategyLifecycleState;
 import com.algoforge.enums.ValidationOutcome;
 import com.algoforge.enums.ValidationStage;
 import com.algoforge.repository.BacktestConfigurationRepository;
@@ -44,8 +46,11 @@ import com.algoforge.repository.BacktestMetricsRepository;
 import com.algoforge.repository.BacktestRiskEventRepository;
 import com.algoforge.repository.BacktestRunRepository;
 import com.algoforge.repository.OutOfSampleResultRepository;
+import com.algoforge.repository.PaperOperationEvidenceRepository;
+import com.algoforge.repository.PaperOrderRepository;
 import com.algoforge.repository.PaperPositionRepository;
 import com.algoforge.repository.PaperTradingSessionRepository;
+import com.algoforge.repository.PaperTransactionRepository;
 import com.algoforge.repository.PortfolioRepository;
 import com.algoforge.repository.PortfolioTransactionRepository;
 import com.algoforge.repository.RiskViolationRepository;
@@ -64,6 +69,7 @@ import com.algoforge.service.execution.paper.PaperTradingReconciliationService;
 import com.algoforge.service.execution.paper.dto.PaperTradingDtos.PaperReconciliationReportResponse;
 import com.algoforge.service.notification.NotificationService;
 import com.algoforge.service.notification.dto.NotificationDtos.CreateNotificationCommand;
+import com.algoforge.service.portfolio.PortfolioLedgerService;
 import com.algoforge.service.validation.AcceptanceGateEvaluator.FailureSpec;
 import com.algoforge.service.validation.AcceptanceGateEvaluator.GateDecision;
 import com.algoforge.service.validation.AcceptanceGateEvaluator.PaperComputedStats;
@@ -82,11 +88,15 @@ import com.algoforge.service.validation.dto.StrategyValidationDtos.ValidationApp
 import com.algoforge.service.validation.dto.StrategyValidationDtos.ValidationEvidenceResponse;
 import com.algoforge.service.validation.dto.StrategyValidationDtos.ValidationFailureResponse;
 import com.algoforge.service.validation.dto.StrategyValidationDtos.ValidationTransitionResponse;
+import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -102,13 +112,16 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.hibernate.Session;
 import org.slf4j.MDC;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Slice;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -138,8 +151,11 @@ public class StrategyQualificationService {
     private final OutOfSampleResultRepository oosResultRepository;
     private final PortfolioRepository portfolioRepository;
     private final PortfolioTransactionRepository portfolioTransactionRepository;
+    private final PaperOperationEvidenceRepository paperOperationEvidenceRepository;
     private final PaperTradingSessionRepository paperSessionRepository;
     private final PaperPositionRepository paperPositionRepository;
+    private final PaperOrderRepository paperOrderRepository;
+    private final PaperTransactionRepository paperTransactionRepository;
     private final RiskViolationRepository riskViolationRepository;
     private final PaperTradingReconciliationService paperReconciliationService;
     private final ValidationRunRepository validationRunRepository;
@@ -152,6 +168,7 @@ public class StrategyQualificationService {
     private final AcceptanceGateEvaluator gateEvaluator;
     private final SecurityAuditService securityAuditService;
     private final NotificationService notificationService;
+    private final EntityManager entityManager;
     private final ObjectMapper objectMapper;
     private final Clock utcClock;
 
@@ -166,8 +183,11 @@ public class StrategyQualificationService {
         OutOfSampleResultRepository oosResultRepository,
         PortfolioRepository portfolioRepository,
         PortfolioTransactionRepository portfolioTransactionRepository,
+        PaperOperationEvidenceRepository paperOperationEvidenceRepository,
         PaperTradingSessionRepository paperSessionRepository,
         PaperPositionRepository paperPositionRepository,
+        PaperOrderRepository paperOrderRepository,
+        PaperTransactionRepository paperTransactionRepository,
         RiskViolationRepository riskViolationRepository,
         PaperTradingReconciliationService paperReconciliationService,
         ValidationRunRepository validationRunRepository,
@@ -180,6 +200,7 @@ public class StrategyQualificationService {
         AcceptanceGateEvaluator gateEvaluator,
         SecurityAuditService securityAuditService,
         NotificationService notificationService,
+        EntityManager entityManager,
         ObjectMapper objectMapper,
         Clock utcClock
     ) {
@@ -193,8 +214,11 @@ public class StrategyQualificationService {
         this.oosResultRepository = oosResultRepository;
         this.portfolioRepository = portfolioRepository;
         this.portfolioTransactionRepository = portfolioTransactionRepository;
+        this.paperOperationEvidenceRepository = paperOperationEvidenceRepository;
         this.paperSessionRepository = paperSessionRepository;
         this.paperPositionRepository = paperPositionRepository;
+        this.paperOrderRepository = paperOrderRepository;
+        this.paperTransactionRepository = paperTransactionRepository;
         this.riskViolationRepository = riskViolationRepository;
         this.paperReconciliationService = paperReconciliationService;
         this.validationRunRepository = validationRunRepository;
@@ -207,11 +231,12 @@ public class StrategyQualificationService {
         this.gateEvaluator = gateEvaluator;
         this.securityAuditService = securityAuditService;
         this.notificationService = notificationService;
+        this.entityManager = entityManager;
         this.objectMapper = objectMapper;
         this.utcClock = utcClock;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
     @PreAuthorize("hasAuthority('RESEARCH_EXECUTE')")
     public QualificationRunResponse createAndEvaluateRun(
         CreateQualificationRunRequest request,
@@ -219,6 +244,7 @@ public class StrategyQualificationService {
         String sourceIp,
         String correlationId
     ) {
+        verifyAuthoritativeSnapshotTransactionContext();
         String corrId = resolveCorrelationId(correlationId);
         String idempKey = normalizeIdempotencyKey(request.idempotencyKey());
         if (idempKey != null && actorUserId != null) {
@@ -243,6 +269,12 @@ public class StrategyQualificationService {
             ? strategy.getOwnerUser()
             : userRepository.findById(actorUserId)
                 .orElseThrow(() -> new UnauthorizedOperationException("Initiating user was not found."));
+        if (!Objects.equals(actor.getId(), strategy.getOwnerUser().getId())) {
+            throw new BusinessRuleViolationException(
+                "CROSS_ACCOUNT_EVIDENCE_REJECTED",
+                "Qualification evaluation must be initiated by the strategy owner."
+            );
+        }
 
         // Resolve & isolate evidence inputs strictly to this strategy version
         BacktestRunEntity btRun = resolveBacktestRun(request.backtestRunUuid(), version, false);
@@ -731,25 +763,102 @@ public class StrategyQualificationService {
     }
 
     private PortfolioEntity resolvePaperPortfolio(UUID portfolioUuid, StrategyVersionEntity version, UserEntity actor) {
+        Long ownerId = version.getStrategy().getOwnerUser().getId();
+        List<PaperTradingSessionEntity> versionSessions = streamUnscopedSessions(version.getId());
+        List<PaperPositionEntity> versionPositions = streamUnscopedPositions(version.getId());
+
+        Map<Long, PortfolioEntity> attributedPortfolios = new LinkedHashMap<>();
+        for (PaperTradingSessionEntity s : versionSessions) {
+            if (s.getPortfolio() == null) {
+                throw new BusinessRuleViolationException(
+                    "SESSION_PORTFOLIO_MISSING",
+                    "Paper session " + s.getExternalUuid() + " has no associated portfolio."
+                );
+            }
+            if (!Objects.equals(s.getUser().getId(), ownerId)
+                || !Objects.equals(s.getPortfolio().getUser().getId(), ownerId)) {
+                throw new BusinessRuleViolationException(
+                    "CROSS_ACCOUNT_EVIDENCE_REJECTED",
+                    "Attributed paper session or portfolio does not belong to the strategy owner."
+                );
+            }
+            if (s.getPortfolio().getAccountScope() != AccountScope.PAPER) {
+                throw new BusinessRuleViolationException(
+                    "PAPER_SCOPE_REQUIRED",
+                    "Attributed paper session portfolio must have PAPER scope."
+                );
+            }
+            attributedPortfolios.putIfAbsent(s.getPortfolio().getId(), s.getPortfolio());
+        }
+        for (PaperPositionEntity p : versionPositions) {
+            if (p.getPortfolio() == null || p.getPaperTradingSession() == null) {
+                throw new BusinessRuleViolationException(
+                    "SESSION_STRATEGY_MISMATCH",
+                    "Attributed paper position " + p.getExternalUuid() + " is missing session or portfolio linkage."
+                );
+            }
+            if (!Objects.equals(p.getStrategyVersion().getId(), version.getId())
+                || !Objects.equals(p.getPaperTradingSession().getStrategyVersion().getId(), version.getId())
+                || !Objects.equals(p.getPaperTradingSession().getPortfolio().getId(), p.getPortfolio().getId())) {
+                throw new BusinessRuleViolationException(
+                    "SESSION_STRATEGY_MISMATCH",
+                    "Paper position session attribution mismatches strategy version or portfolio."
+                );
+            }
+            if (!Objects.equals(p.getPortfolio().getUser().getId(), ownerId)) {
+                throw new BusinessRuleViolationException(
+                    "CROSS_ACCOUNT_EVIDENCE_REJECTED",
+                    "Attributed paper position portfolio does not belong to the strategy owner."
+                );
+            }
+            attributedPortfolios.putIfAbsent(p.getPortfolio().getId(), p.getPortfolio());
+        }
+
         if (portfolioUuid != null) {
-            PortfolioEntity p = portfolioRepository.findByExternalUuid(portfolioUuid)
+            PortfolioEntity explicit = portfolioRepository.findByExternalUuid(portfolioUuid)
                 .orElseThrow(() -> new ResourceNotFoundException("Paper portfolio was not found."));
-            if (p.getAccountScope() != AccountScope.PAPER) {
+            if (explicit.getAccountScope() != AccountScope.PAPER) {
                 throw new BusinessRuleViolationException("PAPER_SCOPE_REQUIRED", "Qualification paper portfolio must have PAPER scope.");
             }
-            if (!Objects.equals(p.getUser().getId(), version.getStrategy().getOwnerUser().getId())
-                && !Objects.equals(p.getUser().getId(), actor.getId())) {
+            if (!Objects.equals(explicit.getUser().getId(), ownerId)) {
                 throw new BusinessRuleViolationException(
                     "CROSS_ACCOUNT_EVIDENCE_REJECTED",
                     "Paper portfolio does not belong to the strategy owner."
                 );
             }
-            return p;
+            if (!attributedPortfolios.isEmpty()
+                && (attributedPortfolios.size() > 1 || !attributedPortfolios.containsKey(explicit.getId()))) {
+                throw new BusinessRuleViolationException(
+                    "PAPER_PORTFOLIO_ATTRIBUTION_MISMATCH",
+                    "Strategy version has attributed paper activity outside the specified portfolio."
+                );
+            }
+            if (attributedPortfolios.isEmpty() && paperSessionRepository.existsByPortfolio_Id(explicit.getId())) {
+                throw new BusinessRuleViolationException(
+                    "SESSION_STRATEGY_MISMATCH",
+                    "Specified paper portfolio belongs to sessions of other strategy versions and has none for this version."
+                );
+            }
+            return explicit;
         }
-        List<PaperTradingSessionEntity> sessions = paperSessionRepository
-            .findByStrategyVersion_IdOrderByCreatedAtUtcAscIdAsc(version.getId(), PageRequest.of(0, 1))
-            .getContent();
-        return sessions.isEmpty() ? null : sessions.get(0).getPortfolio();
+
+        if (attributedPortfolios.size() > 1) {
+            throw new BusinessRuleViolationException(
+                "PAPER_PORTFOLIO_AMBIGUOUS",
+                "Strategy version has attributed paper activity across " + attributedPortfolios.size()
+                    + " portfolios; specify paperPortfolioUuid explicitly."
+            );
+        }
+        if (attributedPortfolios.size() == 1) {
+            return attributedPortfolios.values().iterator().next();
+        }
+        if (version.getLifecycleState() == StrategyLifecycleState.VALIDATION) {
+            return null;
+        }
+        throw new BusinessRuleViolationException(
+            "NO_ELIGIBLE_PAPER_PORTFOLIO",
+            "No attributable PAPER portfolio was found for this strategy version."
+        );
     }
 
     private PaperEvidenceInput collectPaperEvidence(
@@ -757,60 +866,27 @@ public class StrategyQualificationService {
         PortfolioEntity paperPortfolio,
         Instant now
     ) {
-        PortfolioEntity resolvedPortfolio = paperPortfolio;
-        if (resolvedPortfolio == null) {
-            List<PaperTradingSessionEntity> unscopedSessions = streamUnscopedSessions(version.getId());
-            List<PaperPositionEntity> unscopedPositions = streamUnscopedPositions(version.getId());
-            Map<Long, PortfolioEntity> discovered = new LinkedHashMap<>();
-            for (PaperTradingSessionEntity s : unscopedSessions) {
-                if (s.getPortfolio() != null) {
-                    discovered.putIfAbsent(s.getPortfolio().getId(), s.getPortfolio());
-                }
-            }
-            for (PaperPositionEntity p : unscopedPositions) {
-                if (p.getPortfolio() != null) {
-                    discovered.putIfAbsent(p.getPortfolio().getId(), p.getPortfolio());
-                }
-            }
-            if (discovered.isEmpty()) {
-                return new PaperEvidenceInput(
-                    false, false, null, null, null, true, null, null, List.of(), false, null, 0
-                );
-            }
-            if (discovered.size() > 1) {
-                return new PaperEvidenceInput(
-                    true,
-                    false,
-                    "PAPER_PORTFOLIO_AMBIGUOUS",
-                    "Strategy version has paper activity across multiple portfolios; specify paperPortfolioUuid explicitly.",
-                    null,
-                    true,
-                    null,
-                    null,
-                    List.of(),
-                    false,
-                    null,
-                    0
-                );
-            }
-            resolvedPortfolio = discovered.values().iterator().next();
+        if (paperPortfolio == null) {
+            return new PaperEvidenceInput(
+                false, false, null, null, null, true, null, null, List.of(), false, null, 0
+            );
         }
 
-        if (resolvedPortfolio.getAccountScope() != AccountScope.PAPER) {
+        if (paperPortfolio.getAccountScope() != AccountScope.PAPER) {
             return new PaperEvidenceInput(
                 true, false, "PAPER_SCOPE_REQUIRED",
                 "Attributed qualification portfolio must have PAPER scope.",
                 null, true, null, null, List.of(), false, null, 0
             );
         }
-        if (!"INR".equalsIgnoreCase(resolvedPortfolio.getReportingCurrency())) {
+        if (!"INR".equalsIgnoreCase(paperPortfolio.getReportingCurrency())) {
             return new PaperEvidenceInput(
                 true, false, "PAPER_CURRENCY_INVALID",
-                "Paper qualification requires INR reporting currency, found " + resolvedPortfolio.getReportingCurrency() + ".",
+                "Paper qualification requires INR reporting currency, found " + paperPortfolio.getReportingCurrency() + ".",
                 null, true, null, null, List.of(), false, null, 0
             );
         }
-        if (!Objects.equals(resolvedPortfolio.getUser().getId(), version.getStrategy().getOwnerUser().getId())) {
+        if (!Objects.equals(paperPortfolio.getUser().getId(), version.getStrategy().getOwnerUser().getId())) {
             return new PaperEvidenceInput(
                 true, false, "PAPER_OWNERSHIP_MISMATCH",
                 "Attributed paper portfolio must belong to the strategy owner.",
@@ -818,14 +894,33 @@ public class StrategyQualificationService {
             );
         }
 
-        Long portfolioId = resolvedPortfolio.getId();
+        Long portfolioId = paperPortfolio.getId();
         Long versionId = version.getId();
 
+        SnapshotTransactionContext preTxCtx = verifyAuthoritativeSnapshotTransactionContext();
         SnapshotWatermarks preWatermarks = captureWatermarks(portfolioId, versionId);
         List<PaperTradingSessionEntity> sessions = streamScopedSessions(portfolioId, versionId);
         List<PaperPositionEntity> positions = streamScopedPositions(portfolioId, versionId);
         List<PortfolioTransactionEntity> portfolioTxs = streamPortfolioTransactions(portfolioId);
+        List<PaperOperationEvidenceEntity> initMarkers = streamPaperEvidenceByCategory(
+            portfolioId, PortfolioLedgerService.EVIDENCE_PAPER_INITIAL_CAPITAL
+        );
+        List<PaperOperationEvidenceEntity> initConflictMarkers = streamPaperEvidenceByCategory(
+            portfolioId, PortfolioLedgerService.EVIDENCE_PAPER_INITIAL_CAPITAL_CONFLICT
+        );
         List<RiskViolationEntity> violations = streamStrategyRiskViolations(versionId);
+
+        PaperReconciliationReportResponse recon =
+            paperReconciliationService.computeReadOnlyReconciliationForQualification(paperPortfolio.getExternalUuid());
+
+        SnapshotTransactionContext postTxCtx = verifyAuthoritativeSnapshotTransactionContext();
+        if (!Objects.equals(preTxCtx.connectionId(), postTxCtx.connectionId())) {
+            throw new BusinessRuleViolationException(
+                "SNAPSHOT_SPLIT_CONNECTION_FORBIDDEN",
+                "Qualification evidence collection split across distinct database connections ("
+                    + preTxCtx.connectionId() + " vs " + postTxCtx.connectionId() + ")."
+            );
+        }
         SnapshotWatermarks postWatermarks = captureWatermarks(portfolioId, versionId);
 
         SnapshotConsistencyResult snapshotCheck = verifySnapshotConsistency(
@@ -851,10 +946,10 @@ public class StrategyQualificationService {
             firstActivity = firstPos;
         }
 
-        CapitalResolution capResolution = resolveAuthoritativeInitialInrCapital(portfolioTxs, positions);
+        CapitalResolution capResolution = resolveAuthoritativeInitialInrCapital(
+            paperPortfolio, portfolioTxs, initMarkers, initConflictMarkers
+        );
 
-        PaperReconciliationReportResponse recon =
-            paperReconciliationService.computeReadOnlyReconciliationForQualification(resolvedPortfolio.getExternalUuid());
         boolean reconciled = recon.balanced() && recon.ambiguousOrdersCount() == 0;
         String reconNote = recon.discrepancyNotes().isEmpty() ? null : String.join("; ", recon.discrepancyNotes());
 
@@ -881,8 +976,10 @@ public class StrategyQualificationService {
     }
 
     private CapitalResolution resolveAuthoritativeInitialInrCapital(
+        PortfolioEntity portfolio,
         List<PortfolioTransactionEntity> portfolioTxs,
-        List<PaperPositionEntity> positions
+        List<PaperOperationEvidenceEntity> initMarkers,
+        List<PaperOperationEvidenceEntity> initConflictMarkers
     ) {
         if (portfolioTxs.isEmpty()) {
             return CapitalResolution.invalid(
@@ -892,7 +989,11 @@ public class StrategyQualificationService {
         }
 
         Set<Long> reversedTxIds = new LinkedHashSet<>();
+        Map<String, PortfolioTransactionEntity> txByUuid = new LinkedHashMap<>();
         for (PortfolioTransactionEntity tx : portfolioTxs) {
+            if (tx.getExternalUuid() != null) {
+                txByUuid.put(tx.getExternalUuid().toString(), tx);
+            }
             if (tx.getEntryType() == PortfolioTransactionEntryType.CORRECTION_REVERSAL && tx.getReversalOfTx() != null) {
                 reversedTxIds.add(tx.getReversalOfTx().getId());
             }
@@ -969,6 +1070,26 @@ public class StrategyQualificationService {
             );
         }
 
+        for (PaperOperationEvidenceEntity ev : initMarkers) {
+            if (ev.getPayloadJson() == null || !isCanonicalEvidenceSha256Valid(ev)) {
+                return CapitalResolution.invalid(
+                    "PAPER_CAPITAL_MARKER_CORRUPT",
+                    "Initial capital evidence SHA-256 integrity check failed."
+                );
+            }
+        }
+        if (!initConflictMarkers.isEmpty()) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_AMBIGUOUS",
+                "Conflicting or duplicate initial capital events detected in immutable ledger evidence."
+            );
+        }
+        if (initMarkers.size() > 1) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_AMBIGUOUS",
+                "Multiple initial capital markers (" + initMarkers.size() + ") detected; initial starting capital is ambiguous."
+            );
+        }
         long initKeyedCount = eligibleInrDeposits.stream()
             .filter(d -> d.getIdempotencyKey() != null
                 && d.getIdempotencyKey().trim().toLowerCase(Locale.ROOT).startsWith("paper-init-"))
@@ -980,43 +1101,82 @@ public class StrategyQualificationService {
             );
         }
 
-        Instant minPosOpenedAtUtc = positions.stream()
-            .map(PaperPositionEntity::getOpenedAtUtc)
-            .filter(Objects::nonNull)
-            .min(Comparator.naturalOrder())
-            .orElse(null);
-
-        List<PortfolioTransactionEntity> preTradingDeposits;
-        if (firstTradingTxId != null) {
-            final long cutoffId = firstTradingTxId;
-            preTradingDeposits = eligibleInrDeposits.stream()
-                .filter(d -> d.getId() < cutoffId)
-                .toList();
-        } else if (eligibleInrDeposits.size() == 1) {
-            preTradingDeposits = eligibleInrDeposits;
-        } else if (minPosOpenedAtUtc != null) {
-            preTradingDeposits = eligibleInrDeposits.stream()
-                .filter(d -> d.getOccurredAtUtc() != null && !d.getOccurredAtUtc().isAfter(minPosOpenedAtUtc))
-                .toList();
-        } else {
-            preTradingDeposits = eligibleInrDeposits;
-        }
-
-        if (preTradingDeposits.isEmpty()) {
+        if (initMarkers.isEmpty()) {
+            if (sawPreTradingNonInrDeposit) {
+                return CapitalResolution.invalid(
+                    "PAPER_CAPITAL_CURRENCY_INVALID",
+                    "A non-INR deposit occurred prior to trading on the INR qualification portfolio."
+                );
+            }
+            final Long firstTradingTxIdFinal = firstTradingTxId;
+            if (firstTradingTxIdFinal != null && eligibleInrDeposits.stream().noneMatch(d -> d.getId() < firstTradingTxIdFinal)) {
+                return CapitalResolution.invalid(
+                    "PAPER_CAPITAL_AFTER_TRADING",
+                    "Trading activity occurred before any eligible initial INR PAPER DEPOSIT."
+                );
+            }
             return CapitalResolution.invalid(
-                "PAPER_CAPITAL_AFTER_TRADING",
-                "Trading activity occurred before any eligible initial INR PAPER DEPOSIT."
-            );
-        }
-        if (preTradingDeposits.size() > 1) {
-            return CapitalResolution.invalid(
-                "PAPER_CAPITAL_AMBIGUOUS",
-                "Multiple pre-trading INR deposits (" + preTradingDeposits.size()
-                    + ") exist; initial starting capital is ambiguous."
+                "PAPER_CAPITAL_MARKER_MISSING",
+                "Authoritative server PAPER_INITIAL_CAPITAL initialization marker is missing."
             );
         }
 
-        PortfolioTransactionEntity initialDeposit = preTradingDeposits.get(0);
+        PaperOperationEvidenceEntity marker = initMarkers.get(0);
+        JsonNode markerPayload;
+        try {
+            markerPayload = objectMapper.readTree(marker.getPayloadJson());
+        } catch (Exception ex) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_MARKER_CORRUPT",
+                "Initial capital marker payload could not be parsed."
+            );
+        }
+        String markerPortfolioUuid = markerPayload.path("portfolioUuid").asString("");
+        if (!portfolio.getExternalUuid().toString().equals(markerPortfolioUuid)) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_MARKER_CORRUPT",
+                "Initial capital marker portfolio attribution mismatch."
+            );
+        }
+
+        PortfolioTransactionEntity initialDeposit = txByUuid.get(marker.getSourceRef());
+        if (initialDeposit == null) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_MARKER_MISSING",
+                "Referenced initial capital transaction " + marker.getSourceRef() + " is not present in snapshot."
+            );
+        }
+        if (reversedTxIds.contains(initialDeposit.getId())) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_MISSING",
+                "Marked initial eligible INR PAPER DEPOSIT was reversed."
+            );
+        }
+        if (initialDeposit.getEntryType() != PortfolioTransactionEntryType.DEPOSIT
+            || !"INR".equalsIgnoreCase(initialDeposit.getSettlementCurrency())
+            || isTransferOrUnrelatedDeposit(initialDeposit)
+            || initialDeposit.getSignedAmountSettlement() == null
+            || initialDeposit.getSignedAmountSettlement().compareTo(BigDecimal.ZERO) <= 0) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_MARKER_CORRUPT",
+                "Marked initial capital transaction does not satisfy eligible INR PAPER DEPOSIT invariants."
+            );
+        }
+
+        BigDecimal markerAmount;
+        try {
+            markerAmount = new BigDecimal(markerPayload.path("initialAmount").asString());
+        } catch (Exception ex) {
+            return CapitalResolution.invalid("PAPER_CAPITAL_MARKER_CORRUPT", "Initial capital marker amount is invalid.");
+        }
+        BigDecimal initialAmount = initialDeposit.getSignedAmountSettlement().setScale(8, RoundingMode.HALF_UP);
+        if (markerAmount.compareTo(initialAmount) != 0) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_MARKER_CORRUPT",
+                "Initial capital marker amount does not match persisted ledger deposit amount."
+            );
+        }
+
         if (hasPreTradingWithdrawal) {
             return CapitalResolution.invalid(
                 "PAPER_CAPITAL_AMBIGUOUS",
@@ -1037,8 +1197,22 @@ public class StrategyQualificationService {
                 "A transfer or unrelated deposit preceded the initial INR capital deposit."
             );
         }
-
-        BigDecimal initialAmount = initialDeposit.getSignedAmountSettlement().setScale(8, RoundingMode.HALF_UP);
+        if (firstTradingTxId != null && initialDeposit.getId() > firstTradingTxId) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_AFTER_TRADING",
+                "Trading activity preceded initial capital deposit."
+            );
+        }
+        final Long firstTradingTxIdForCount = firstTradingTxId;
+        long preTradingEligibleCount = firstTradingTxIdForCount != null
+            ? eligibleInrDeposits.stream().filter(d -> d.getId() < firstTradingTxIdForCount).count()
+            : eligibleInrDeposits.size();
+        if (preTradingEligibleCount > 1 && firstTradingTxIdForCount != null) {
+            return CapitalResolution.invalid(
+                "PAPER_CAPITAL_AMBIGUOUS",
+                "Multiple pre-trading INR deposits detected alongside initial capital marker."
+            );
+        }
         if (initialDeposit.getCashBalanceAfter() == null
             || initialDeposit.getCashBalanceAfter().compareTo(initialAmount) != 0) {
             return CapitalResolution.invalid(
@@ -1078,6 +1252,59 @@ public class StrategyQualificationService {
         return false;
     }
 
+    SnapshotTransactionContext verifyAuthoritativeSnapshotTransactionContext() {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new BusinessRuleViolationException(
+                "SNAPSHOT_ISOLATION_REQUIRED",
+                "Qualification evidence collection requires an active REPEATABLE_READ transaction."
+            );
+        }
+        Session hibernateSession = entityManager.unwrap(Session.class);
+        return hibernateSession.doReturningWork(conn -> {
+            if (conn.getAutoCommit()) {
+                throw new BusinessRuleViolationException(
+                    "SNAPSHOT_ISOLATION_REQUIRED",
+                    "Qualification evidence collection cannot run with autoCommit=true."
+                );
+            }
+            String dbProduct = conn.getMetaData().getDatabaseProductName();
+            if (dbProduct == null || !dbProduct.toLowerCase(Locale.ROOT).contains("mysql")) {
+                throw new BusinessRuleViolationException(
+                    "SNAPSHOT_ISOLATION_REQUIRED",
+                    "Qualification snapshot verification requires MySQL InnoDB REPEATABLE_READ, found " + dbProduct + "."
+                );
+            }
+            int jdbcIso = conn.getTransactionIsolation();
+            if (jdbcIso < Connection.TRANSACTION_REPEATABLE_READ) {
+                throw new BusinessRuleViolationException(
+                    "SNAPSHOT_ISOLATION_REQUIRED",
+                    "Qualification evidence collection requires REPEATABLE_READ or higher isolation (JDBC isolation=" + jdbcIso + ")."
+                );
+            }
+            try (
+                PreparedStatement ps = conn.prepareStatement("SELECT @@SESSION.transaction_isolation, CONNECTION_ID()");
+                ResultSet rs = ps.executeQuery()
+            ) {
+                if (!rs.next()) {
+                    throw new BusinessRuleViolationException(
+                        "SNAPSHOT_ISOLATION_REQUIRED",
+                        "Failed to verify MySQL session transaction isolation."
+                    );
+                }
+                String sessionIso = rs.getString(1);
+                long connId = rs.getLong(2);
+                if (!"REPEATABLE-READ".equalsIgnoreCase(sessionIso)
+                    && !"SERIALIZABLE".equalsIgnoreCase(sessionIso)) {
+                    throw new BusinessRuleViolationException(
+                        "SNAPSHOT_ISOLATION_REQUIRED",
+                        "MySQL session transaction_isolation must be REPEATABLE-READ or SERIALIZABLE, found " + sessionIso + "."
+                    );
+                }
+                return new SnapshotTransactionContext(connId, dbProduct, sessionIso);
+            }
+        });
+    }
+
     SnapshotWatermarks captureWatermarks(Long portfolioId, Long strategyVersionId) {
         return new SnapshotWatermarks(
             paperSessionRepository.countByPortfolio_IdAndStrategyVersion_Id(portfolioId, strategyVersionId),
@@ -1087,7 +1314,22 @@ public class StrategyQualificationService {
             paperPositionRepository.findMaxIdByPortfolioAndStrategyVersion(portfolioId, strategyVersionId),
             paperPositionRepository.findMaxUpdatedAtUtcByPortfolioAndStrategyVersion(portfolioId, strategyVersionId),
             portfolioTransactionRepository.countByPortfolio_Id(portfolioId),
-            portfolioTransactionRepository.findMaxIdByPortfolio(portfolioId)
+            portfolioTransactionRepository.findMaxIdByPortfolio(portfolioId),
+            paperPositionRepository.findVersionSumByPortfolioAndStrategyVersion(portfolioId, strategyVersionId),
+            paperPositionRepository.countByPortfolio_Id(portfolioId),
+            paperPositionRepository.findMaxIdByPortfolio(portfolioId),
+            paperPositionRepository.findMaxUpdatedAtUtcByPortfolio(portfolioId),
+            paperPositionRepository.findVersionSumByPortfolio(portfolioId),
+            paperOrderRepository.countByPortfolio(portfolioId),
+            paperOrderRepository.findMaxIdByPortfolio(portfolioId),
+            paperOrderRepository.findVersionSumByPortfolio(portfolioId),
+            paperTransactionRepository.countByPortfolio_Id(portfolioId),
+            paperTransactionRepository.findMaxIdByPortfolio(portfolioId),
+            paperOperationEvidenceRepository.countByPortfolio_Id(portfolioId),
+            paperOperationEvidenceRepository.findMaxIdByPortfolio(portfolioId),
+            riskViolationRepository.countByStrategyVersion_Id(strategyVersionId),
+            riskViolationRepository.findMaxIdByStrategyVersion(strategyVersionId),
+            riskViolationRepository.countAcknowledgedByStrategyVersion(strategyVersionId)
         );
     }
 
@@ -1138,6 +1380,29 @@ public class StrategyQualificationService {
             }
         }
         return new SnapshotConsistencyResult(true, null);
+    }
+
+    private List<PaperOperationEvidenceEntity> streamPaperEvidenceByCategory(Long portfolioId, String category) {
+        Map<Long, PaperOperationEvidenceEntity> byId = new LinkedHashMap<>();
+        long afterId = 0L;
+        while (true) {
+            Slice<PaperOperationEvidenceEntity> slice = paperOperationEvidenceRepository
+                .findByPortfolio_IdAndEvidenceCategoryAndIdGreaterThanOrderByIdAsc(
+                    portfolioId, category, afterId, PageRequest.of(0, STREAM_BATCH)
+                );
+            List<PaperOperationEvidenceEntity> batch = slice.getContent();
+            if (batch.isEmpty()) {
+                break;
+            }
+            for (PaperOperationEvidenceEntity ev : batch) {
+                byId.putIfAbsent(ev.getId(), ev);
+                afterId = ev.getId();
+            }
+            if (!slice.hasNext()) {
+                break;
+            }
+        }
+        return new ArrayList<>(byId.values());
     }
 
     private List<PaperTradingSessionEntity> streamUnscopedSessions(Long strategyVersionId) {
@@ -1278,6 +1543,13 @@ public class StrategyQualificationService {
         return new ArrayList<>(byId.values());
     }
 
+    public record SnapshotTransactionContext(
+        long connectionId,
+        String databaseProduct,
+        String sessionIsolation
+    ) {
+    }
+
     public record SnapshotWatermarks(
         long sessionCount,
         long sessionMaxId,
@@ -1286,8 +1558,44 @@ public class StrategyQualificationService {
         long positionMaxId,
         Instant positionMaxUpdatedAtUtc,
         long transactionCount,
-        long transactionMaxId
+        long transactionMaxId,
+        long positionVersionSum,
+        long portfolioPositionCount,
+        long portfolioPositionMaxId,
+        Instant portfolioPositionMaxUpdatedAtUtc,
+        long portfolioPositionVersionSum,
+        long paperOrderCount,
+        long paperOrderMaxId,
+        long paperOrderVersionSum,
+        long paperTransactionCount,
+        long paperTransactionMaxId,
+        long evidenceCount,
+        long evidenceMaxId,
+        long riskViolationCount,
+        long riskViolationMaxId,
+        long riskViolationAcknowledgedCount
     ) {
+        public SnapshotWatermarks(
+            long sessionCount,
+            long sessionMaxId,
+            Instant sessionMaxUpdatedAtUtc,
+            long positionCount,
+            long positionMaxId,
+            Instant positionMaxUpdatedAtUtc,
+            long transactionCount,
+            long transactionMaxId
+        ) {
+            this(
+                sessionCount, sessionMaxId, sessionMaxUpdatedAtUtc,
+                positionCount, positionMaxId, positionMaxUpdatedAtUtc,
+                transactionCount, transactionMaxId,
+                0L, 0L, 0L, null, 0L,
+                0L, 0L, 0L,
+                0L, 0L,
+                0L, 0L,
+                0L, 0L, 0L
+            );
+        }
     }
 
     public record SnapshotConsistencyResult(boolean consistent, String detail) {
@@ -1635,6 +1943,18 @@ public class StrategyQualificationService {
     private static String truncate(String val, int maxLen) {
         if (val == null) return null;
         return val.length() <= maxLen ? val : val.substring(0, maxLen);
+    }
+
+    private boolean isCanonicalEvidenceSha256Valid(PaperOperationEvidenceEntity ev) {
+        try {
+            Object parsed = objectMapper.readValue(ev.getPayloadJson(), Object.class);
+            String canonical = objectMapper.writeValueAsString(
+                com.algoforge.service.portfolio.PortfolioLedgerService.normalizeJsonValue(parsed)
+            );
+            return sha256Hex(canonical).equalsIgnoreCase(ev.getPayloadSha256());
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     private static String sha256Hex(String raw) {

@@ -179,6 +179,45 @@ public class StrategyParameterValidator {
         }
     }
 
+    /** Recomputes canonical SHA-256 digest from persisted DSL JSON & sorted parameter entities, failing closed on corruption. */
+    public String recomputeSpecSha256FromPersisted(
+        String persistedDslJson,
+        List<com.algoforge.entity.StrategyParameterEntity> params
+    ) {
+        if (persistedDslJson == null || persistedDslJson.isBlank()) {
+            throw new BusinessRuleViolationException("INVALID_DSL_SPEC", "Persisted dslSpecJson is empty or missing.");
+        }
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(persistedDslJson);
+        } catch (JacksonException ex) {
+            throw new BusinessRuleViolationException("INVALID_DSL_SPEC", "Persisted dslSpecJson is corrupt JSON.");
+        }
+        if (root == null || !root.isObject()) {
+            throw new BusinessRuleViolationException("INVALID_DSL_SPEC", "Persisted dslSpecJson must be a JSON object.");
+        }
+        List<ValidatedParameter> sorted = new ArrayList<>();
+        if (params != null) {
+            for (var entity : params) {
+                sorted.add(new ValidatedParameter(
+                    entity.getParamKey(),
+                    entity.getParamLabel(),
+                    entity.getParamType(),
+                    entity.getParamValue()
+                ));
+            }
+            sorted.sort(Comparator.comparing(ValidatedParameter::paramKey));
+        }
+        return computeSpecSha256(objectMapper.writeValueAsString(toCanonicalStructure(root)), sorted);
+    }
+
+    public static boolean isApprovedDslSymbol(String rawSymbol) {
+        if (rawSymbol == null) {
+            return false;
+        }
+        return APPROVED_DSL_INSTRUMENTS.contains(rawSymbol.trim().toUpperCase(Locale.ROOT));
+    }
+
     private String validateAndNormalizeValue(
         String key,
         StrategyParamType type,

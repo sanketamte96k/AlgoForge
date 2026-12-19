@@ -82,12 +82,14 @@ import java.math.BigDecimal;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -137,6 +139,8 @@ class ConcurrencyLockingIsolationTest {
     private static int ephemeralPort;
     private static Process mysqldProcess;
     private static TimeZone previousDefaultTimeZone;
+    private static String disposableRuntimePassword;
+    private static String disposableMigratorPassword;
 
     @Autowired private DataSource dataSource;
     @Autowired private PlatformTransactionManager transactionManager;
@@ -168,6 +172,8 @@ class ConcurrencyLockingIsolationTest {
     static void startDisposableMySql() throws Exception {
         previousDefaultTimeZone = TimeZone.getDefault();
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        disposableRuntimePassword = generateEphemeralSecret();
+        disposableMigratorPassword = generateEphemeralSecret();
 
         tempRoot = Files.createTempDirectory("algoforge-mysql-");
         Path mysqldExe = resolveMysqldExecutable();
@@ -230,13 +236,14 @@ class ConcurrencyLockingIsolationTest {
         String url = "jdbc:mysql://127.0.0.1:" + ephemeralPort + "/" + DISPOSABLE_DB
             + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC&characterEncoding=UTF-8";
         registry.add("spring.datasource.url", () -> url);
-        registry.add("spring.datasource.username", () -> "root");
-        registry.add("spring.datasource.password", () -> "");
+        registry.add("spring.datasource.username", () -> "algoforge_app");
+        registry.add("spring.datasource.password", () -> disposableRuntimePassword);
         registry.add("spring.datasource.hikari.maximum-pool-size", () -> "8");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         registry.add("spring.flyway.enabled", () -> "true");
-        registry.add("spring.flyway.user", () -> "root");
-        registry.add("spring.flyway.password", () -> "");
+        registry.add("spring.flyway.url", () -> url);
+        registry.add("spring.flyway.user", () -> "algoforge_migrator");
+        registry.add("spring.flyway.password", () -> disposableMigratorPassword);
         registry.add("spring.flyway.schemas", () -> DISPOSABLE_DB);
         registry.add("spring.flyway.clean-disabled", () -> "true");
     }
@@ -1051,6 +1058,14 @@ class ConcurrencyLockingIsolationTest {
                 Statement stmt = conn.createStatement()
             ) {
                 stmt.execute("CREATE DATABASE IF NOT EXISTS " + DISPOSABLE_DB + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+                stmt.execute("CREATE USER IF NOT EXISTS 'algoforge_migrator'@'127.0.0.1' IDENTIFIED BY '" + disposableMigratorPassword + "'");
+                stmt.execute(
+                    "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, "
+                        + "CREATE VIEW, SHOW VIEW, TRIGGER ON " + DISPOSABLE_DB + ".* TO 'algoforge_migrator'@'127.0.0.1'"
+                );
+                stmt.execute("CREATE USER IF NOT EXISTS 'algoforge_app'@'127.0.0.1' IDENTIFIED BY '" + disposableRuntimePassword + "'");
+                stmt.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON " + DISPOSABLE_DB + ".* TO 'algoforge_app'@'127.0.0.1'");
+                stmt.execute("FLUSH PRIVILEGES");
                 return;
             } catch (Exception ex) {
                 lastError = ex;
@@ -1060,6 +1075,12 @@ class ConcurrencyLockingIsolationTest {
         throw new IllegalStateException(
             "Disposable MySQL failed to become ready on port " + port + ": " + readLogTail(logFile), lastError
         );
+    }
+
+    private static String generateEphemeralSecret() {
+        byte[] buf = new byte[24];
+        new SecureRandom().nextBytes(buf);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(buf);
     }
 
     private static void cleanupDisposableMySql() {

@@ -29,10 +29,11 @@ spring:
           time_zone: UTC
 
   flyway:
-    enabled: ${FLYWAY_ENABLED:true}
+    enabled: ${FLYWAY_ENABLED:false}
     locations: classpath:db/migration
-    user: ${FLYWAY_USER:${DB_USER}}
-    password: ${FLYWAY_PASSWORD:${DB_PASSWORD}}
+    url: ${FLYWAY_URL:${spring.datasource.url}}
+    user: ${FLYWAY_USER:}
+    password: ${FLYWAY_PASSWORD:}
     baseline-on-migrate: false
     validate-on-migrate: true
     out-of-order: false

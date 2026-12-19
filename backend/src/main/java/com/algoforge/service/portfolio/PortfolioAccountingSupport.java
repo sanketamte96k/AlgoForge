@@ -38,7 +38,8 @@ final class PortfolioAccountingSupport {
 
     private static final Set<String> VALID_PAPER_REF_TYPES = Set.of(
         "PAPER_ORDER", "PAPER_POSITION", "PAPER_TRADING_SESSION", "PAPER_TRANSACTION",
-        "FEE_RECORD", "FUNDING_RECORD", "REALIZED_PNL_RECORD", "MANUAL_ADJUSTMENT"
+        "FEE_RECORD", "FUNDING_RECORD", "REALIZED_PNL_RECORD", "MANUAL_ADJUSTMENT",
+        "INITIAL_CAPITAL"
     );
     private static final Set<String> VALID_LIVE_REF_TYPES = Set.of(
         "ORDER", "ORDER_FILL", "POSITION", "TRADING_SESSION", "TRADE_TRANSACTION",

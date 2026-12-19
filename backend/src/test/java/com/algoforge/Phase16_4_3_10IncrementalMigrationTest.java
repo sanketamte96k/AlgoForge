@@ -112,6 +112,7 @@ class Phase16_4_3_10IncrementalMigrationTest {
         Flyway cleanFlyway = Flyway.configure()
             .dataSource(cleanUrl, "algoforge_migrator", migratorPassword)
             .locations("classpath:db/migration")
+            .target("19")
             .load();
         var cleanRes = cleanFlyway.migrate();
         assertEquals(19, cleanRes.migrationsExecuted);

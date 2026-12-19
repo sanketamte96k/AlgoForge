@@ -32,6 +32,7 @@ import com.algoforge.repository.ValidationRunRepository;
 import com.algoforge.service.audit.SecurityAuditService;
 import com.algoforge.service.identity.RbacConstants;
 import com.algoforge.service.strategy.dto.StrategyDtos.ApproveLiveStrategyRequest;
+import com.algoforge.service.strategy.dto.StrategyDtos.LifecycleTransitionRuleResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.StrategyVersionResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.TransitionLifecycleRequest;
 import java.time.Clock;
@@ -467,6 +468,57 @@ public class StrategyLifecycleService {
         return new BusinessRuleViolationException(
             "INVALID_LIFECYCLE_TRANSITION",
             "Lifecycle transition from " + fromState + " to " + toState + " is not permitted."
+        );
+    }
+
+    @PreAuthorize("hasAuthority('STRATEGY_READ')")
+    public List<LifecycleTransitionRuleResponse> listTransitionRules() {
+        return List.of(
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.DEVELOPMENT,
+                List.of(StrategyLifecycleState.BACKTESTING, StrategyLifecycleState.RETIRED),
+                false
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.BACKTESTING,
+                List.of(StrategyLifecycleState.VALIDATION, StrategyLifecycleState.RETIRED),
+                false
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.VALIDATION,
+                List.of(StrategyLifecycleState.PAPER_TRADING, StrategyLifecycleState.RETIRED),
+                false
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.PAPER_TRADING,
+                List.of(StrategyLifecycleState.MANUAL_APPROVAL_PENDING, StrategyLifecycleState.PAUSED, StrategyLifecycleState.RETIRED),
+                false
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.MANUAL_APPROVAL_PENDING,
+                List.of(StrategyLifecycleState.LIVE_APPROVED, StrategyLifecycleState.RETIRED),
+                false
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.LIVE_APPROVED,
+                List.of(StrategyLifecycleState.LIVE_ACTIVE, StrategyLifecycleState.PAUSED, StrategyLifecycleState.RETIRED),
+                false
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.LIVE_ACTIVE,
+                List.of(StrategyLifecycleState.PAUSED),
+                true
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.PAUSED,
+                List.of(StrategyLifecycleState.PAPER_TRADING, StrategyLifecycleState.RETIRED),
+                false
+            ),
+            new LifecycleTransitionRuleResponse(
+                StrategyLifecycleState.RETIRED,
+                List.of(),
+                false
+            )
         );
     }
 }

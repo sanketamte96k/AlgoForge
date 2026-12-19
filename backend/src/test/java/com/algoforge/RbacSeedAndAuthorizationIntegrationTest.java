@@ -258,7 +258,7 @@ class RbacSeedAndAuthorizationIntegrationTest {
                 Connection conn = DriverManager.getConnection(migratorUrl(), "algoforge_migrator", disposableMigratorPassword); Statement stmt = conn.createStatement()) {
             try (var rs = stmt.executeQuery("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1")) {
                 assertTrue(rs.next());
-                assertEquals(19, rs.getInt(1));
+                assertEquals(20, rs.getInt(1));
             }
         }
 

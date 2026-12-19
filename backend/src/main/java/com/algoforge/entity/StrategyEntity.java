@@ -1,8 +1,13 @@
 package com.algoforge.entity;
 
 import com.algoforge.common.persistence.UuidV7Generator;
+import com.algoforge.enums.StrategyCategory;
+import com.algoforge.enums.StrategyOrigin;
+import com.algoforge.enums.StrategyVerificationStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -44,6 +49,38 @@ public class StrategyEntity {
 
     @Column(name = "description", columnDefinition = "TEXT")
     private String description;
+
+    @Enumerated(EnumType.STRING)
+    @Column(
+        name = "strategy_origin",
+        nullable = false,
+        columnDefinition = "ENUM('NATIVE','EXTERNAL_IMPORT')"
+    )
+    private StrategyOrigin strategyOrigin = StrategyOrigin.NATIVE;
+
+    @Enumerated(EnumType.STRING)
+    @Column(
+        name = "strategy_category",
+        nullable = false,
+        columnDefinition = "ENUM('TREND_FOLLOWING','TREND_PULLBACK','BREAKOUT','MEAN_REVERSION','MOMENTUM','CUSTOM')"
+    )
+    private StrategyCategory strategyCategory = StrategyCategory.CUSTOM;
+
+    @Enumerated(EnumType.STRING)
+    @Column(
+        name = "verification_status",
+        nullable = false,
+        columnDefinition = "ENUM('UNVERIFIED','PENDING_VERIFICATION','VERIFIED_REPRODUCED','REJECTED')"
+    )
+    private StrategyVerificationStatus verificationStatus = StrategyVerificationStatus.UNVERIFIED;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "current_version_id")
+    private StrategyVersionEntity currentVersion;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "proposed_instruments_json", columnDefinition = "JSON")
+    private String proposedInstrumentsJson;
 
     @Column(name = "archived_at_utc")
     private Instant archivedAtUtc;
@@ -113,6 +150,46 @@ public class StrategyEntity {
 
     public void setDescription(String description) {
         this.description = description;
+    }
+
+    public StrategyOrigin getStrategyOrigin() {
+        return strategyOrigin;
+    }
+
+    public void setStrategyOrigin(StrategyOrigin strategyOrigin) {
+        this.strategyOrigin = strategyOrigin;
+    }
+
+    public StrategyCategory getStrategyCategory() {
+        return strategyCategory;
+    }
+
+    public void setStrategyCategory(StrategyCategory strategyCategory) {
+        this.strategyCategory = strategyCategory;
+    }
+
+    public StrategyVerificationStatus getVerificationStatus() {
+        return verificationStatus;
+    }
+
+    public void setVerificationStatus(StrategyVerificationStatus verificationStatus) {
+        this.verificationStatus = verificationStatus;
+    }
+
+    public StrategyVersionEntity getCurrentVersion() {
+        return currentVersion;
+    }
+
+    public void setCurrentVersion(StrategyVersionEntity currentVersion) {
+        this.currentVersion = currentVersion;
+    }
+
+    public String getProposedInstrumentsJson() {
+        return proposedInstrumentsJson;
+    }
+
+    public void setProposedInstrumentsJson(String proposedInstrumentsJson) {
+        this.proposedInstrumentsJson = proposedInstrumentsJson;
     }
 
     public Instant getArchivedAtUtc() {

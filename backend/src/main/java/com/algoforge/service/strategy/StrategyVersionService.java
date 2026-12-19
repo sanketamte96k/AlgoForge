@@ -27,6 +27,7 @@ import com.algoforge.service.strategy.dto.StrategyDtos.StrategyLifecycleEventRes
 import com.algoforge.service.strategy.dto.StrategyDtos.StrategyParameterResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.StrategyVersionResponse;
 import com.algoforge.service.strategy.dto.StrategyDtos.UpsertStrategyParametersRequest;
+import com.algoforge.service.strategy.dto.StrategyDtos.VersionHashVerificationResponse;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,7 +39,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Immutable strategy versioning and version-scoped parameter management service.
@@ -57,6 +60,7 @@ public class StrategyVersionService {
     private final UserRepository userRepository;
     private final StrategyParameterValidator parameterValidator;
     private final SecurityAuditService securityAuditService;
+    private final TransactionTemplate readOnlyTxTemplate;
     private final Clock utcClock;
 
     public StrategyVersionService(
@@ -67,6 +71,7 @@ public class StrategyVersionService {
         UserRepository userRepository,
         StrategyParameterValidator parameterValidator,
         SecurityAuditService securityAuditService,
+        PlatformTransactionManager transactionManager,
         Clock utcClock
     ) {
         this.strategyRepository = strategyRepository;
@@ -76,6 +81,8 @@ public class StrategyVersionService {
         this.userRepository = userRepository;
         this.parameterValidator = parameterValidator;
         this.securityAuditService = securityAuditService;
+        this.readOnlyTxTemplate = new TransactionTemplate(transactionManager);
+        this.readOnlyTxTemplate.setReadOnly(true);
         this.utcClock = utcClock;
     }
 
@@ -158,6 +165,9 @@ public class StrategyVersionService {
             persistedVersion.setLockedAtUtc(now);
             persistedVersion = strategyVersionRepository.saveAndFlush(persistedVersion);
         }
+
+        strategy.setCurrentVersion(persistedVersion);
+        strategyRepository.saveAndFlush(strategy);
 
         String safeCorrelationId = StrategyMapper.resolveCorrelationId(correlationId);
         StrategyLifecycleEventEntity initEvent = new StrategyLifecycleEventEntity();
@@ -337,6 +347,104 @@ public class StrategyVersionService {
             correlationId
         );
         return StrategyMapper.toVersionResponse(StrategyMapper.initializeVersion(savedVersion), savedParams);
+    }
+
+    /**
+     * Recomputes canonical SHA-256 over persisted DSL JSON and sorted parameters, writes an audit event,
+     * and fails closed with {@code STRATEGY_HASH_MISMATCH} if tampering or drift is detected.
+     */
+    @PreAuthorize("hasAuthority('STRATEGY_READ')")
+    public VersionHashVerificationResponse verifyVersionHash(
+        UUID strategyUuid,
+        UUID versionUuid,
+        Long actorUserId,
+        boolean canAuditRead,
+        String sourceIp,
+        String correlationId
+    ) {
+        String safeCorr = StrategyMapper.resolveCorrelationId(correlationId);
+        Instant nowUtc = utcClock.instant();
+        HashVerificationSnapshot snapshot = readOnlyTxTemplate.execute(status -> {
+            StrategyEntity strategy = strategyRepository.findByExternalUuid(strategyUuid)
+                .orElseThrow(() -> new ResourceNotFoundException("Strategy was not found."));
+            StrategyMapper.enforceReadable(strategy, actorUserId, canAuditRead);
+
+            StrategyVersionEntity version = strategyVersionRepository
+                .findByStrategy_IdAndExternalUuid(strategy.getId(), versionUuid)
+                .orElseThrow(() -> new ResourceNotFoundException("Strategy version was not found."));
+            List<StrategyParameterEntity> params =
+                strategyParameterRepository.findByStrategyVersion_IdOrderByParamKeyAscIdAsc(version.getId());
+            String recomputed = parameterValidator.recomputeSpecSha256FromPersisted(version.getDslSpecJson(), params);
+            String stored = version.getSpecSha256() == null ? "" : version.getSpecSha256().trim();
+            boolean match = !stored.isBlank() && stored.equalsIgnoreCase(recomputed);
+            UserEntity actor = actorUserId == null
+                ? strategy.getOwnerUser()
+                : userRepository.findById(actorUserId).orElse(strategy.getOwnerUser());
+            return new HashVerificationSnapshot(
+                strategy.getExternalUuid().toString(),
+                version.getExternalUuid().toString(),
+                version.getVersionSemver(),
+                Boolean.TRUE.equals(version.getIsImmutable()),
+                stored,
+                recomputed,
+                match,
+                actor
+            );
+        });
+
+        securityAuditService.recordSecurityAndAudit(
+            snapshot.actor(),
+            AuditActorType.USER,
+            null,
+            "STRATEGY_VERSION_HASH_VERIFIED",
+            snapshot.match() ? SecurityEventSeverity.INFO : SecurityEventSeverity.CRITICAL,
+            snapshot.match() ? SecurityEventOutcome.SUCCESS : SecurityEventOutcome.FAILURE,
+            "StrategyVersion",
+            snapshot.versionUuid(),
+            snapshot.match()
+                ? "Verified SHA-256 integrity for version " + snapshot.versionSemver()
+                : "SHA-256 integrity mismatch detected for version " + snapshot.versionSemver(),
+            null,
+            Map.of(
+                "strategyUuid", snapshot.strategyUuid(),
+                "versionUuid", snapshot.versionUuid(),
+                "storedSpecSha256", snapshot.storedSha256(),
+                "recomputedSpecSha256", snapshot.recomputedSha256(),
+                "hashVerified", snapshot.match()
+            ),
+            sourceIp,
+            safeCorr
+        );
+
+        if (!snapshot.match()) {
+            throw new BusinessRuleViolationException(
+                "STRATEGY_HASH_MISMATCH",
+                "Strategy version SHA-256 verification failed: persisted spec or parameters do not match stored hash."
+            );
+        }
+
+        return new VersionHashVerificationResponse(
+            snapshot.strategyUuid(),
+            snapshot.versionUuid(),
+            snapshot.versionSemver(),
+            true,
+            snapshot.storedSha256(),
+            snapshot.recomputedSha256(),
+            snapshot.immutable(),
+            nowUtc
+        );
+    }
+
+    private record HashVerificationSnapshot(
+        String strategyUuid,
+        String versionUuid,
+        String versionSemver,
+        boolean immutable,
+        String storedSha256,
+        String recomputedSha256,
+        boolean match,
+        UserEntity actor
+    ) {
     }
 
     @Transactional(readOnly = true)
